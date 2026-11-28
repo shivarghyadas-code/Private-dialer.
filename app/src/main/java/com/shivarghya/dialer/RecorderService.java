@@ -167,9 +167,9 @@ public class RecorderService extends Service {
             if (CallAudio.prefs(this).getBoolean(CallAudio.K_CLEAN_REC, true)) {
                 // Noise-cleaned recording (rumble filter + background-noise removal)
                 try {
-                    CleanRecorder cr = new CleanRecorder(1);
-                    cr.start(pfd.getFileDescriptor());
-                    clean = cr;
+                    CleanRecorder cleaner = new CleanRecorder(1);
+                    cleaner.start(pfd.getFileDescriptor());
+                    clean = cleaner;
                     startedOk();
                     return true;
                 } catch (java.io.IOException | RuntimeException e) {
