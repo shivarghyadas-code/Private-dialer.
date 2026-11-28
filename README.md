@@ -16,6 +16,12 @@ Private Dialer checks every incoming SMS (offline, nothing leaves the phone). Wh
 - shows an alert with an **Unblock** button and speaks a warning (English / বাংলা / हिन्दी),
 - shows a red warning on the call screen for unknown callers for 3 hours afterwards.
 
+## Call sound & recording
+
+- Full call volume and the phone's noise reduction switched on when a call connects; **Extra loud** button (hearing-aid boost).
+- **Record** button on the call screen (no beep, the call is not touched), optional auto-record. Saved in Recordings/Call Recordings; listed in Recents → 🎙 Recorded.
+- Android only allows recording the microphone, and only with "Private Dialer call recording" turned on in Accessibility. His voice records clearly; the other person is clear on speaker.
+
 Saved contacts are never blocked automatically.
 There's also a "Check a message" box, a 30-day SMS scan, and a list of blocked numbers.
 

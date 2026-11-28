@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Private Dialer</string>
+    <string name="rec_helper_name">Private Dialer call recording</string>
+    <string name="rec_helper_desc">Lets Private Dialer record your calls. During a call, Android only lets apps with this switch on use the microphone. It does not read your screen or anything you type.</string>
 </resources>

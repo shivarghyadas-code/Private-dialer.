@@ -74,10 +74,12 @@ public class MainActivity extends Activity {
     private TextView typedView, matchView;
     private final StringBuilder typed = new StringBuilder();
     // recents
-    private final RowAdapter recentsAdapter = new RowAdapter(o -> recentRow((Recents.Row) o));
+    private final RowAdapter recentsAdapter = new RowAdapter(o -> o instanceof Recordings.Item
+            ? recordingRow((Recordings.Item) o) : recentRow((Recents.Row) o));
     private TextView recentsEmpty;
-    private boolean missedOnly;
-    private Button allBtn, missedBtn;
+    private boolean missedOnly, recordingsMode;
+    private Button allBtn, missedBtn, recBtn;
+    private android.media.MediaPlayer player;
     private Set<String> blockedKeys = new HashSet<>();
     // contacts
     private final RowAdapter contactsAdapter = new RowAdapter(o -> contactRow((Contacts.Entry) o));
@@ -222,6 +224,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopPlayer();
         io.shutdown();
         super.onDestroy();
     }
@@ -618,11 +621,18 @@ public class MainActivity extends Activity {
         allBtn = Ui.button(this, "All calls", Ui.WHITE, Ui.DARK);
         allBtn.setOnClickListener(v -> {
             missedOnly = false;
+            recordingsMode = false;
             loadRecents();
         });
         missedBtn = Ui.button(this, "Missed", Ui.WHITE, Ui.DARK);
         missedBtn.setOnClickListener(v -> {
             missedOnly = true;
+            recordingsMode = false;
+            loadRecents();
+        });
+        recBtn = Ui.button(this, "🎙 Recorded", Ui.WHITE, Ui.DARK);
+        recBtn.setOnClickListener(v -> {
+            recordingsMode = true;
             loadRecents();
         });
         LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(0, dp(44), 1f);
@@ -631,14 +641,23 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams fl2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
         fl2.setMargins(dp(4), 0, dp(4), 0);
         filters.addView(missedBtn, fl2);
+        LinearLayout.LayoutParams fl3 = new LinearLayout.LayoutParams(0, dp(44), 1.2f);
+        fl3.setMargins(dp(4), 0, dp(4), 0);
+        filters.addView(recBtn, fl3);
         page.addView(filters);
 
         FrameLayout box = new FrameLayout(this);
         ListView list = list();
         list.setAdapter(recentsAdapter);
-        list.setOnItemClickListener((p, v, pos, id) -> Dial.call(this, ((Recents.Row) recentsAdapter.getItem(pos)).number));
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            Object o = recentsAdapter.getItem(pos);
+            if (o instanceof Recordings.Item) play((Recordings.Item) o);
+            else Dial.call(this, ((Recents.Row) o).number);
+        });
         list.setOnItemLongClickListener((p, v, pos, id) -> {
-            options(((Recents.Row) recentsAdapter.getItem(pos)).number);
+            Object o = recentsAdapter.getItem(pos);
+            if (o instanceof Recordings.Item) recordingOptions((Recordings.Item) o);
+            else options(((Recents.Row) o).number);
             return true;
         });
         box.addView(list);
@@ -665,10 +684,25 @@ public class MainActivity extends Activity {
     }
 
     private void loadRecents() {
-        allBtn.setBackground(Ui.ripple(missedOnly ? Ui.WHITE : Ui.GREEN_BG, dp(22)));
-        allBtn.setTextColor(missedOnly ? Ui.DARK : Ui.GREEN);
-        missedBtn.setBackground(Ui.ripple(missedOnly ? Ui.RED_BG : Ui.WHITE, dp(22)));
-        missedBtn.setTextColor(missedOnly ? Ui.RED : Ui.DARK);
+        boolean all = !missedOnly && !recordingsMode, mis = missedOnly && !recordingsMode;
+        allBtn.setBackground(Ui.ripple(all ? Ui.GREEN_BG : Ui.WHITE, dp(22)));
+        allBtn.setTextColor(all ? Ui.GREEN : Ui.DARK);
+        missedBtn.setBackground(Ui.ripple(mis ? Ui.RED_BG : Ui.WHITE, dp(22)));
+        missedBtn.setTextColor(mis ? Ui.RED : Ui.DARK);
+        recBtn.setBackground(Ui.ripple(recordingsMode ? 0xFFE8F0FE : Ui.WHITE, dp(22)));
+        recBtn.setTextColor(recordingsMode ? Ui.BLUE : Ui.DARK);
+        if (recordingsMode) {
+            io.execute(() -> {
+                List<Recordings.Item> items = Recordings.list(this);
+                main.post(() -> {
+                    if (!recordingsMode) return;
+                    recentsAdapter.set(items);
+                    recentsEmpty.setText("No recorded calls yet.\nTap ⏺ Record during a call.");
+                    recentsEmpty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
+                });
+            });
+            return;
+        }
         if (!Recents.canRead(this)) {
             recentsAdapter.set(new ArrayList<>());
             recentsEmpty.setText("Allow \"Call logs\" permission to see your calls (step at the top).");
@@ -686,6 +720,7 @@ public class MainActivity extends Activity {
             for (Recents.Row r : rows) Contacts.lookup(this, r.number);   // warm the name cache off the main thread
             final Set<String> k = keys;
             main.post(() -> {
+                if (recordingsMode) return;
                 blockedKeys = k;
                 recentsAdapter.set(rows);
                 recentsEmpty.setText(missed ? "No missed calls" : "No calls yet");
@@ -743,6 +778,89 @@ public class MainActivity extends Activity {
         wrap.setPadding(0, dp(4), 0, dp(4));
         wrap.addView(row, new LinearLayout.LayoutParams(-1, -2));
         return wrap;
+    }
+
+    private View recordingRow(Recordings.Item r) {
+        String sub = Ui.full(r.date) + (r.durationMs > 0 ? "  ·  " + Ui.duration(r.durationMs / 1000) : "");
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(Ui.round(Ui.WHITE, dp(14)));
+        row.setPadding(dp(12), dp(10), dp(8), dp(10));
+        TextView icon = Ui.bold(this, "🎙", 24, Ui.BLUE);
+        row.addView(icon);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(12), 0, dp(6), 0);
+        TextView t = Ui.bold(this, r.name == null ? "Recording" : r.name, 16, Ui.DARK);
+        t.setMaxLines(2);
+        texts.addView(t);
+        texts.addView(Ui.text(this, sub, 14, Ui.GREY));
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button p = Ui.button(this, "▶", 0xFFE8F0FE, Ui.BLUE);
+        p.setTextSize(20);
+        p.setFocusable(false);
+        p.setOnClickListener(v -> play(r));
+        row.addView(p, new LinearLayout.LayoutParams(dp(56), dp(48)));
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setPadding(0, dp(4), 0, dp(4));
+        wrap.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        return wrap;
+    }
+
+    private void stopPlayer() {
+        if (player != null) {
+            try {
+                player.release();
+            } catch (RuntimeException ignored) {
+            }
+            player = null;
+        }
+    }
+
+    private void play(Recordings.Item r) {
+        stopPlayer();
+        try {
+            player = new android.media.MediaPlayer();
+            player.setDataSource(this, r.uri);
+            player.prepare();
+            player.start();
+        } catch (Exception e) {
+            stopPlayer();
+            Toast.makeText(this, "Could not play this recording", Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("▶  Playing")
+                .setMessage(r.name)
+                .setPositiveButton("Stop", null)
+                .setNeutralButton("Share", (d, w) -> share(r))
+                .setOnDismissListener(d -> stopPlayer())
+                .show();
+    }
+
+    private void share(Recordings.Item r) {
+        Intent i = new Intent(Intent.ACTION_SEND).setType("audio/mp4")
+                .putExtra(Intent.EXTRA_STREAM, r.uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        tryStart(Intent.createChooser(i, "Share recording"));
+    }
+
+    private void recordingOptions(Recordings.Item r) {
+        new AlertDialog.Builder(this)
+                .setTitle(r.name)
+                .setItems(new String[]{"▶  Play", "📤  Share", "🗑  Delete"}, (d, which) -> {
+                    if (which == 0) play(r);
+                    else if (which == 1) share(r);
+                    else new AlertDialog.Builder(this)
+                                .setTitle("Delete this recording?")
+                                .setPositiveButton("Delete", (d2, w2) -> io.execute(() -> {
+                                    Recordings.delete(this, r.uri);
+                                    main.post(this::loadRecents);
+                                }))
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                })
+                .show();
     }
 
     private void options(String number) {
@@ -969,9 +1087,9 @@ public class MainActivity extends Activity {
 
         LinearLayout set = Ui.card(this, Ui.WHITE);
         set.addView(Ui.bold(this, "Settings", 17, Ui.DARK));
-        set.addView(toggle("Block the number that sends a fake money SMS", Shield.K_BLOCK_SENDER, p));
-        set.addView(toggle("Also block strangers who called in the 30 minutes before it", Shield.K_BLOCK_CALLERS, p));
-        set.addView(toggle("Speak a warning aloud", Shield.K_SPEAK, p));
+        set.addView(toggle("Block the number that sends a fake money SMS", Shield.K_BLOCK_SENDER, true, p));
+        set.addView(toggle("Also block strangers who called in the 30 minutes before it", Shield.K_BLOCK_CALLERS, true, p));
+        set.addView(toggle("Speak a warning aloud", Shield.K_SPEAK, true, p));
         set.addView(Ui.text(this, "Warning language", 15, Ui.DARK));
         LinearLayout langs = new LinearLayout(this);
         String cur = p.getString(Shield.K_LANG, "en");
@@ -990,6 +1108,35 @@ public class MainActivity extends Activity {
         }
         set.addView(langs);
         shieldBody.addView(set, Ui.margins(this, -1, -2, 0, 0, 0, 8));
+
+        LinearLayout snd = Ui.card(this, Ui.WHITE);
+        snd.addView(Ui.bold(this, "Call sound & recording", 17, Ui.DARK));
+        snd.addView(toggle("Full call volume at the start of every call", CallAudio.K_MAX_VOL, true, p));
+        snd.addView(toggle("Clear voice: phone's noise reduction on", CallAudio.K_NOISE, true, p));
+        snd.addView(toggle("Extra loud earpiece (hearing-aid boost)", CallAudio.K_LOUD, false, p));
+        snd.addView(toggle("Record every call automatically", CallAudio.K_AUTO_REC, false, p));
+        snd.addView(toggle("Turn speaker on when recording (records the other person clearly)",
+                CallAudio.K_REC_SPEAKER, false, p));
+        boolean mic = has(Manifest.permission.RECORD_AUDIO), helper = RecorderService.helperOn(this);
+        snd.addView(Ui.text(this, (mic ? "✅" : "❌") + " Microphone permission\n"
+                + (helper ? "✅" : "❌") + " \"Private Dialer call recording\" in Accessibility", 14,
+                mic && helper ? Ui.GREEN : Ui.ORANGE));
+        if (!mic || !helper) {
+            Button fix = Ui.button(this, mic ? "Open Accessibility" : "Allow microphone", Ui.ORANGE, Ui.WHITE);
+            fix.setOnClickListener(v -> {
+                if (!has(Manifest.permission.RECORD_AUDIO)) {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_PERMS);
+                } else {
+                    tryStart(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    Toast.makeText(this, "Downloaded apps → Private Dialer call recording → ON", Toast.LENGTH_LONG).show();
+                }
+            });
+            snd.addView(fix, Ui.margins(this, -1, dp(46), 0, 8, 0, 0));
+        }
+        snd.addView(Ui.text(this, "Android lets apps record the microphone only, not the phone line. "
+                + "His own voice is recorded clearly; the other person is clear on speaker and quieter on the earpiece. "
+                + "Recordings are in Recents → 🎙 Recorded.", 13, Ui.GREY));
+        shieldBody.addView(snd, Ui.margins(this, -1, -2, 0, 0, 0, 8));
 
         shieldBody.addView(wide("🔍  Check a message", Ui.BLUE, Ui.WHITE, this::checkMessage));
         shieldBody.addView(wide("📩  Scan my SMS (last 30 days)", Ui.LIGHT, Ui.BLUE, this::scanInbox));
@@ -1037,12 +1184,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    private View toggle(String label, String key, SharedPreferences p) {
+    private View toggle(String label, String key, boolean def, SharedPreferences p) {
         Switch s = new Switch(this);
         s.setText(label);
         s.setTextSize(15);
         s.setTextColor(Ui.DARK);
-        s.setChecked(p.getBoolean(key, true));
+        s.setChecked(p.getBoolean(key, def));
         s.setPadding(0, dp(10), 0, dp(10));
         s.setOnCheckedChangeListener((b, checked) -> p.edit().putBoolean(key, checked).apply());
         return s;

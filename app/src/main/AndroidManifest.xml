@@ -14,6 +14,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Call sound (full volume, noise reduction, extra loud) and call recording -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- Note: NO internet permission. Nothing ever leaves the phone. -->
 
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
@@ -113,5 +118,25 @@
         </receiver>
 
         <receiver android:name=".ActionReceiver" android:exported="false" />
+
+        <!-- Records the call in the background, without beeps -->
+        <service
+            android:name=".RecorderService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Turn on once in Settings → Accessibility so recording gets sound during calls. Reads nothing. -->
+        <service
+            android:name=".RecordHelper"
+            android:exported="true"
+            android:label="@string/rec_helper_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/record_helper" />
+        </service>
     </application>
 </manifest>

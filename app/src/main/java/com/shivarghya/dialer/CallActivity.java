@@ -39,7 +39,9 @@ public class CallActivity extends Activity {
     private Call call;
     private TextView stateView, nameView, numberView, simView, warnView, dtmfView, otherText;
     private LinearLayout avatarSlot, warnBox, incomingRow, controls, simBox, dtmfBox, otherBox;
-    private Button mute, speaker, keypad, hold, block, end, blockIncoming;
+    private Button mute, speaker, keypad, hold, block, end, blockIncoming, record, loud;
+    private TextView recInfo;
+    private static final int REQ_MIC = 7;
     private boolean finishing;
     private PowerManager.WakeLock prox;
     private String avatarFor;
@@ -205,12 +207,32 @@ public class CallActivity extends Activity {
             if (CallManager.state(call) == Call.STATE_HOLDING) call.unhold();
             else call.hold();
         });
-        block = control("⛔  Block");
-        block.setOnClickListener(v -> askBlock());
+        record = control("⏺  Record");
+        record.setOnClickListener(v -> toggleRecord());
+        loud = control("📢  Extra loud");
+        loud.setOnClickListener(v -> {
+            boolean on = !CallAudio.loud(this);
+            CallAudio.setLoud(this, on);
+            Toast.makeText(this, on ? "Extra loud ON (stays on for next calls)" : "Extra loud OFF",
+                    Toast.LENGTH_SHORT).show();
+            refresh();
+        });
         r2.addView(hold, weighted(64));
-        r2.addView(block, weighted(64));
+        r2.addView(record, weighted(64));
+        r2.addView(loud, weighted(64));
+        LinearLayout r3 = new LinearLayout(this);
+        block = control("⛔  Block this number");
+        block.setOnClickListener(v -> askBlock());
+        r3.addView(block, weighted(56));
         controls.addView(r1);
         controls.addView(r2);
+        controls.addView(r3);
+        recInfo = Ui.bold(this, "", 15, Ui.WHITE);
+        recInfo.setBackground(Ui.round(Ui.ORANGE, dp(12)));
+        recInfo.setPadding(dp(12), dp(10), dp(12), dp(10));
+        recInfo.setOnClickListener(v -> openAccessibility());
+        recInfo.setVisibility(View.GONE);
+        controls.addView(recInfo, Ui.margins(this, -1, -2, 5, 6, 5, 0));
         root.addView(controls, Ui.margins(this, -1, -2, 0, 12, 0, 0));
 
         // Incoming: Decline / Answer
@@ -307,12 +329,30 @@ public class CallActivity extends Activity {
         block.setVisibility(stranger ? View.VISIBLE : View.GONE);
         hold.setEnabled(talking);
         hold.setAlpha(talking ? 1f : 0.4f);
+        boolean canRec = talking || RecorderService.running;
+        record.setEnabled(canRec);
+        record.setAlpha(canRec ? 1f : 0.4f);
         hold.setText(s == Call.STATE_HOLDING ? "▶  Resume" : "⏸  Hold");
         toggled(hold, s == Call.STATE_HOLDING);
         toggled(mute, CallManager.muted());
         mute.setText(CallManager.muted() ? "🎤  Muted" : "🎤  Mute");
         toggled(speaker, CallManager.onSpeaker());
         toggled(keypad, dtmfBox.getVisibility() == View.VISIBLE);
+        toggled(loud, CallAudio.loud(this));
+        if (RecorderService.running) {
+            record.setText("⏹  " + Ui.timer(System.currentTimeMillis() - RecorderService.startedAt));
+            record.setBackground(Ui.ripple(Ui.RED, dp(22)));
+        } else {
+            record.setText("⏺  Record");
+            toggled(record, false);
+        }
+        if (RecorderService.running && RecorderService.silent) {
+            recInfo.setText("⚠ The recording is getting no sound. Tap here and turn on "
+                    + "\"Private Dialer call recording\" in Accessibility.");
+            recInfo.setVisibility(View.VISIBLE);
+        } else {
+            recInfo.setVisibility(View.GONE);
+        }
 
         showSimChooser(select ? c : null);
 
@@ -423,6 +463,52 @@ public class CallActivity extends Activity {
             if (call != null) call.stopDtmfTone();
         }, 160);
         dtmfView.append(String.valueOf(key));
+    }
+
+    private void toggleRecord() {
+        if (RecorderService.running) {
+            RecorderService.stop();
+            Toast.makeText(this, "Recording saved", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!RecorderService.canRecord(this)) {
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        if (!RecorderService.helperOn(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Turn on call recording once")
+                    .setMessage("During a call, Android gives apps silence instead of sound. To record, turn on "
+                            + "\"Private Dialer call recording\" in Settings → Accessibility "
+                            + "(on Xiaomi: Accessibility → Downloaded apps). You only do this once.")
+                    .setPositiveButton("Open Accessibility", (d, w) -> openAccessibility())
+                    .setNeutralButton("Record anyway", (d, w) -> startRec())
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
+        startRec();
+    }
+
+    private void startRec() {
+        if (call == null) return;
+        if (!CallManager.startRecording(this, call)) {
+            Toast.makeText(this, "Could not start recording", Toast.LENGTH_LONG).show();
+        }
+        h.postDelayed(this::refresh, 600);
+    }
+
+    private void openAccessibility() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(req, perms, results);
+        if (req == REQ_MIC && RecorderService.canRecord(this)) toggleRecord();
     }
 
     private void askBlock() {

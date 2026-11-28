@@ -28,6 +28,8 @@ final class CallManager {
     private static final List<Runnable> listeners = new CopyOnWriteArrayList<>();
     /** Incoming calls from numbers not in contacts: call → time it started ringing. */
     private static final Map<Call, Long> unknownIncoming = new ConcurrentHashMap<>();
+    /** Calls that already got the "connected" sound setup (volume, noise reduction, auto-record). */
+    private static final Map<Call, Boolean> connected = new ConcurrentHashMap<>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static Context app;
@@ -62,7 +64,9 @@ final class CallManager {
     static void removed(Context c, Call call) {
         call.unregisterCallback(CALLBACK);
         calls.remove(call);
+        connected.remove(call);
         remember(call);
+        if (!hasLiveCall()) allEnded(c.getApplicationContext());
         Notif.updateCalls(c.getApplicationContext());
         changed();
     }
@@ -73,9 +77,33 @@ final class CallManager {
     }
 
     private static void onState(Call call, int state) {
-        if (state == Call.STATE_DISCONNECTED) remember(call);
+        if (state == Call.STATE_DISCONNECTED) {
+            remember(call);
+            if (!hasLiveCall() && app != null) allEnded(app);
+        }
+        if (state == Call.STATE_ACTIVE && app != null && connected.put(call, Boolean.TRUE) == null) {
+            onConnected(app, call);
+        }
         if (app != null) Notif.updateCalls(app);
         changed();
+    }
+
+    private static void onConnected(Context c, Call call) {
+        CallAudio.onConnected(c);
+        if (CallAudio.prefs(c).getBoolean(CallAudio.K_AUTO_REC, false) && !RecorderService.running) {
+            startRecording(c, call);
+        }
+    }
+
+    /** Start recording this call. Turns the speaker on first if that setting is on. */
+    static boolean startRecording(Context c, Call call) {
+        if (CallAudio.prefs(c).getBoolean(CallAudio.K_REC_SPEAKER, false)) setSpeaker(true);
+        return RecorderService.start(c, number(call));
+    }
+
+    private static void allEnded(Context c) {
+        RecorderService.stop();
+        CallAudio.onAllEnded(c);
     }
 
     /** Save a finished call from an unknown number, so a fake SMS that arrives later can be linked to it. */
