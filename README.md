@@ -27,6 +27,8 @@ Private Dialer checks every incoming SMS (offline, nothing leaves the phone). Wh
 - Full call volume and the phone's noise reduction switched on when a call connects; **Loud** button pushes the call volume to maximum.
   (The v1.1 hearing-aid boost cut the audio on the Poco M3, so it was removed; every call switches it off again.)
 - **Record** button on the call screen (no beep, the call is not touched), optional auto-record. Saved in Recordings/Call Recordings; listed in the 🎙 Recordings tab (search, grouped by day, built-in player, share, delete).
+- **Noise-cleaned recordings** (`Denoiser.java`, tested in `tests/DenoiserTest.java`): 100 Hz rumble filter for engine/road noise, then spectral noise suppression (Wiener gain per frequency band, tracked noise floor). On test audio: background noise ~22 dB quieter, voice ~12 dB clearer, voice level kept. Plus the phone's own NoiseSuppressor / AutomaticGainControl where available.
+- Live calls: Android gives apps no access to the call's microphone path, so the app re-applies the phone's own noise reduction whenever the sound moves between earpiece / speaker / headset.
 - Android only allows recording the microphone, and only with "Private Dialer call recording" turned on in Accessibility. His voice records clearly; the other person is clear on speaker.
 
 Saved contacts are never blocked automatically.

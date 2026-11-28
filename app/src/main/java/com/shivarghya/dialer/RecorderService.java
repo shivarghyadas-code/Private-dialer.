@@ -46,6 +46,7 @@ public class RecorderService extends Service {
     private static RecorderService instance;
 
     private MediaRecorder rec;
+    private CleanRecorder clean;
     private ParcelFileDescriptor pfd;
     private Uri uri;
     private final Handler h = new Handler(Looper.getMainLooper());
@@ -163,6 +164,18 @@ public class RecorderService extends Service {
             pfd = cr.openFileDescriptor(uri, "w");
             if (pfd == null) return false;
 
+            if (CallAudio.prefs(this).getBoolean(CallAudio.K_CLEAN_REC, true)) {
+                // Noise-cleaned recording (rumble filter + background-noise removal)
+                try {
+                    CleanRecorder cr = new CleanRecorder(1);
+                    cr.start(pfd.getFileDescriptor());
+                    clean = cr;
+                    startedOk();
+                    return true;
+                } catch (java.io.IOException | RuntimeException e) {
+                    clean = null;    // fall back to the plain recorder below
+                }
+            }
             rec = Build.VERSION.SDK_INT >= 31 ? new MediaRecorder(this) : newRecorderOld();
             rec.setAudioSource(MediaRecorder.AudioSource.MIC);
             rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
@@ -173,18 +186,22 @@ public class RecorderService extends Service {
             rec.setOutputFile(pfd.getFileDescriptor());
             rec.prepare();
             rec.start();
-            running = true;
-            silent = false;
-            startedAt = System.currentTimeMillis();
-            ticks = 0;
-            loudTicks = 0;
-            h.postDelayed(this::poll, 1000);
-            CallManager.changed();
+            startedOk();
             return true;
         } catch (RuntimeException | java.io.IOException e) {
             cleanupFailed();
             return false;
         }
+    }
+
+    private void startedOk() {
+        running = true;
+        silent = false;
+        startedAt = System.currentTimeMillis();
+        ticks = 0;
+        loudTicks = 0;
+        h.postDelayed(this::poll, 1000);
+        CallManager.changed();
     }
 
     @SuppressWarnings("deprecation")
@@ -194,9 +211,9 @@ public class RecorderService extends Service {
 
     /** Watch the input level: if it stays at zero, Android is feeding silence. */
     private void poll() {
-        if (!running || rec == null) return;
+        if (!running || (rec == null && clean == null)) return;
         try {
-            int amp = rec.getMaxAmplitude();
+            int amp = clean != null ? clean.takePeak() : rec.getMaxAmplitude();
             ticks++;
             if (amp > 0) loudTicks++;
             boolean nowSilent = ticks >= 5 && loudTicks == 0;
@@ -211,18 +228,23 @@ public class RecorderService extends Service {
 
     private synchronized void finish() {
         h.removeCallbacksAndMessages(null);
-        if (rec == null) return;
+        if (rec == null && clean == null) return;
         boolean ok = true;
-        try {
-            rec.stop();
-        } catch (RuntimeException e) {
-            ok = false;           // stopped too soon: nothing was recorded
+        if (clean != null) {
+            ok = clean.stop();
+            clean = null;
+        } else {
+            try {
+                rec.stop();
+            } catch (RuntimeException e) {
+                ok = false;           // stopped too soon: nothing was recorded
+            }
+            try {
+                rec.release();
+            } catch (RuntimeException ignored) {
+            }
+            rec = null;
         }
-        try {
-            rec.release();
-        } catch (RuntimeException ignored) {
-        }
-        rec = null;
         closePfd();
         if (uri != null) {
             try {

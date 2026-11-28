@@ -75,6 +75,7 @@ final class CallManager {
 
     static void audioChanged(CallAudioState s) {
         audio = s;
+        if (s != null && app != null && hasLiveCall()) CallAudio.onRouteChanged(app, s.getRoute());
         changed();
     }
 

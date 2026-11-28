@@ -16,7 +16,19 @@ final class CallAudio {
 
     static final String K_MAX_VOL = "max_volume", K_NOISE = "noise_reduction",
             K_AUTO_REC = "auto_record", K_REC_SPEAKER = "record_speaker",
-            K_LOCK_SLIDE = "lock_slide", K_VOL_REJECT = "volume_reject";
+            K_LOCK_SLIDE = "lock_slide", K_VOL_REJECT = "volume_reject", K_CLEAN_REC = "clean_recording";
+
+    private static int lastRoute = -1;
+
+    /**
+     * Some phones reset their call noise reduction when the sound moves between earpiece,
+     * speaker and headset, so switch it on again after every change.
+     */
+    static void onRouteChanged(Context c, int route) {
+        if (route == lastRoute) return;
+        lastRoute = route;
+        if (prefs(c).getBoolean(K_NOISE, true)) param(c, "noise_suppression=auto");
+    }
 
     static SharedPreferences prefs(Context c) {
         return Shield.prefs(c);
@@ -37,6 +49,7 @@ final class CallAudio {
     }
 
     static void onAllEnded(Context c) {
+        lastRoute = -1;
     }
 
     static boolean atMax(Context c) {
