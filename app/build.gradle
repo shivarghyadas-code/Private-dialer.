@@ -1,0 +1,55 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Release signing comes from environment variables (set by the GitHub workflow).
+// Without them the debug key is used.
+def ksPath = System.getenv("KEYSTORE_FILE")
+def hasKeystore = ksPath != null && new File(ksPath).exists()
+
+android {
+    namespace 'com.shivarghya.dialer'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.shivarghya.dialer'
+        minSdk 29          // Poco M3: Android 10+ (MIUI 12/13). Phone-app role needs Android 10.
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    signingConfigs {
+        release {
+            if (hasKeystore) {
+                storeFile new File(ksPath)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig hasKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+// No libraries: plain Android only. No internet permission: nothing leaves the phone.
+dependencies {
+}
