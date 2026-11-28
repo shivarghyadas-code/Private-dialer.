@@ -82,5 +82,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.2.${{ github.run_number }}"
+          TAG="v1.3.${{ github.run_number }}"
           gh release create "$TAG" Private-Dialer.apk --title "Private Dialer $TAG" --notes "Install Private-Dialer.apk" --latest

@@ -1300,6 +1300,8 @@ public class MainActivity extends Activity {
         snd.addView(Ui.bold(this, "Call sound & recording", 17, Ui.DARK));
         snd.addView(toggle("Full call volume at the start of every call", CallAudio.K_MAX_VOL, true, p));
         snd.addView(toggle("Clear voice: phone's noise reduction on", CallAudio.K_NOISE, true, p));
+        snd.addView(toggle("Locked phone: \"slide to answer\" only (safe in the pocket)", CallAudio.K_LOCK_SLIDE, true, p));
+        snd.addView(toggle("Locked phone: volume button declines a ringing call", CallAudio.K_VOL_REJECT, true, p));
         snd.addView(toggle("Record every call automatically", CallAudio.K_AUTO_REC, false, p));
         snd.addView(toggle("Turn speaker on when recording (records the other person clearly)",
                 CallAudio.K_REC_SPEAKER, false, p));

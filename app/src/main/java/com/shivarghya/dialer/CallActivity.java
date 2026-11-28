@@ -58,6 +58,13 @@ public class CallActivity extends Activity {
     private Round mute, speaker, keypad, hold, record, loud, end;
     private Button blockBtn;
     private boolean finishing, danger;
+    // Locked-phone ("pocket") mode: iPhone-style slide to answer, volume button declines
+    private LinearLayout lockedBox;
+    private FrameLayout slideTrack, knob;
+    private TextView slideText;
+    private float downX;
+    private boolean lockedShown;
+    private ValueAnimator shimmer;
     private PowerManager.WakeLock prox;
     private String avatarFor;
     private ValueAnimator pulse;
@@ -114,6 +121,7 @@ public class CallActivity extends Activity {
     protected void onDestroy() {
         proximity(false);
         stopPulse();
+        stopShimmer();
         super.onDestroy();
     }
 
@@ -359,6 +367,18 @@ public class CallActivity extends Activity {
         blockLink.setOnClickListener(v -> askBlock());
         incomingBox.addView(blockLink);
         root.addView(incomingBox, Ui.margins(this, -1, -2, 0, 16, 0, 0));
+
+        // Locked phone: only "slide to answer" (no buttons a pocket can press by mistake)
+        lockedBox = new LinearLayout(this);
+        lockedBox.setOrientation(LinearLayout.VERTICAL);
+        lockedBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        lockedBox.addView(buildSlider(), new LinearLayout.LayoutParams(-1, dp(80)));
+        TextView hint = Ui.text(this, "Press a volume button to decline", 14, SOFT);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, dp(14), 0, dp(4));
+        lockedBox.addView(hint);
+        lockedBox.setVisibility(View.GONE);
+        root.addView(lockedBox, Ui.margins(this, -1, -2, 6, 16, 6, 0));
         // Gentle bounce on the Answer button
         answerBounce(answer.root);
 
@@ -379,6 +399,95 @@ public class CallActivity extends Activity {
         t.setBackground(Ui.round(bg, dp(16)));
         t.setPadding(dp(14), dp(6), dp(14), dp(6));
         return t;
+    }
+
+    /** iPhone-style track with a white knob you drag to the right. */
+    private View buildSlider() {
+        slideTrack = new FrameLayout(this);
+        slideTrack.setBackground(Ui.round(0x2EFFFFFF, dp(40)));
+        final int knobSize = dp(68), pad = dp(6);
+
+        slideText = new TextView(this);
+        slideText.setText("slide to answer");
+        slideText.setTextSize(21);
+        slideText.setTextColor(Color.WHITE);
+        slideText.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        slideText.setGravity(Gravity.CENTER);
+        slideText.setPadding(knobSize, 0, dp(10), 0);
+        slideTrack.addView(slideText, new FrameLayout.LayoutParams(-1, -1));
+
+        knob = new FrameLayout(this);
+        GradientDrawable kg = new GradientDrawable();
+        kg.setShape(GradientDrawable.OVAL);
+        kg.setColor(Color.WHITE);
+        knob.setBackground(kg);
+        knob.setElevation(dp(4));
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_stat_call);
+        icon.setColorFilter(0xFF22B573);
+        int ip = Math.round(knobSize * 0.24f);
+        knob.addView(icon, new FrameLayout.LayoutParams(knobSize - 2 * ip, knobSize - 2 * ip, Gravity.CENTER));
+        FrameLayout.LayoutParams kl = new FrameLayout.LayoutParams(knobSize, knobSize, Gravity.START | Gravity.CENTER_VERTICAL);
+        kl.setMargins(pad, 0, 0, 0);
+        slideTrack.addView(knob, kl);
+
+        knob.setOnTouchListener((v, ev) -> {
+            float max = Math.max(1, slideTrack.getWidth() - knobSize - 2 * pad);
+            switch (ev.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    v.animate().cancel();
+                    v.getParent().requestDisallowInterceptTouchEvent(true);   // don't let the page scroll steal the slide
+                    downX = ev.getRawX() - v.getTranslationX();
+                    return true;
+                case android.view.MotionEvent.ACTION_MOVE: {
+                    float x = Math.max(0, Math.min(max, ev.getRawX() - downX));
+                    v.setTranslationX(x);
+                    slideText.setAlpha(1f - Math.min(1f, x / (max * 0.6f)));
+                    return true;
+                }
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    if (v.getTranslationX() >= max * 0.78f) {
+                        v.animate().translationX(max).setDuration(90).start();
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                        Call r = CallManager.ringing();
+                        if (r != null) r.answer(VideoProfile.STATE_AUDIO_ONLY);
+                    } else {
+                        v.animate().translationX(0).setDuration(260)
+                                .setInterpolator(new android.view.animation.OvershootInterpolator(1.2f)).start();
+                        slideText.animate().alpha(1f).setDuration(260).start();
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        return slideTrack;
+    }
+
+    /** The light sweeping across "slide to answer". */
+    private void startShimmer() {
+        if (shimmer != null) return;
+        shimmer = ValueAnimator.ofFloat(0f, 1f);
+        shimmer.setDuration(2200);
+        shimmer.setRepeatCount(ValueAnimator.INFINITE);
+        shimmer.addUpdateListener(an -> {
+            float w = slideText.getWidth();
+            if (w <= 0) return;
+            float f = (float) an.getAnimatedValue();
+            float x = -w * 0.5f + w * 1.5f * f;
+            slideText.getPaint().setShader(new android.graphics.LinearGradient(x - w * 0.25f, 0, x + w * 0.25f, 0,
+                    new int[]{0x80FFFFFF, 0xFFFFFFFF, 0x80FFFFFF}, null, android.graphics.Shader.TileMode.CLAMP));
+            slideText.invalidate();
+        });
+        shimmer.start();
+    }
+
+    private void stopShimmer() {
+        if (shimmer != null) {
+            shimmer.cancel();
+            shimmer = null;
+        }
     }
 
     private View ring() {
@@ -491,7 +600,18 @@ public class CallActivity extends Activity {
         if (ringing || dialing) startPulse();
         else stopPulse();
 
-        incomingBox.setVisibility(ringing ? View.VISIBLE : View.GONE);
+        boolean locked = ringing && CallManager.phoneLocked(this)
+                && CallAudio.prefs(this).getBoolean(CallAudio.K_LOCK_SLIDE, true);
+        incomingBox.setVisibility(ringing && !locked ? View.VISIBLE : View.GONE);
+        lockedBox.setVisibility(locked ? View.VISIBLE : View.GONE);
+        if (locked && !lockedShown) {
+            knob.setTranslationX(0);
+            slideText.setAlpha(1f);
+            startShimmer();
+        } else if (!locked && lockedShown) {
+            stopShimmer();
+        }
+        lockedShown = locked;
         end.root.setVisibility(ringing ? View.GONE : View.VISIBLE);
         controls.setVisibility(talking || dialing ? View.VISIBLE : View.GONE);
         if (!talking && !dialing) dtmfBox.setVisibility(View.GONE);
@@ -615,6 +735,8 @@ public class CallActivity extends Activity {
         proximity(false);
         stopPulse();
         incomingBox.setVisibility(View.GONE);
+        lockedBox.setVisibility(View.GONE);
+        stopShimmer();
         controls.setVisibility(View.GONE);
         dtmfBox.setVisibility(View.GONE);
         simBox.setVisibility(View.GONE);

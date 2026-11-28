@@ -15,7 +15,8 @@ final class CallAudio {
     private CallAudio() {}
 
     static final String K_MAX_VOL = "max_volume", K_NOISE = "noise_reduction",
-            K_AUTO_REC = "auto_record", K_REC_SPEAKER = "record_speaker";
+            K_AUTO_REC = "auto_record", K_REC_SPEAKER = "record_speaker",
+            K_LOCK_SLIDE = "lock_slide", K_VOL_REJECT = "volume_reject";
 
     static SharedPreferences prefs(Context c) {
         return Shield.prefs(c);

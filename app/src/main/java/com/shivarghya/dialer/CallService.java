@@ -34,6 +34,12 @@ public class CallService extends InCallService {
         CallManager.removed(this, call);
     }
 
+    /** Volume (or power) button pressed while ringing. */
+    @Override
+    public void onSilenceRinger() {
+        CallManager.silenceRinger(this);
+    }
+
     @SuppressWarnings("deprecation")
     @Override
     public void onCallAudioStateChanged(CallAudioState audioState) {

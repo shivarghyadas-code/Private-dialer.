@@ -16,6 +16,12 @@ Private Dialer checks every incoming SMS (offline, nothing leaves the phone). Wh
 - shows an alert with an **Unblock** button and speaks a warning (English / বাংলা / हिन्दी),
 - shows a red warning on the call screen for unknown callers for 3 hours afterwards.
 
+## Locked phone (iPhone style)
+
+- Phone locked / in the pocket: the call screen shows only **slide to answer** — no buttons a pocket can press by mistake.
+- Pressing a volume button while it rings on a locked phone **declines** the call. Unlocked: normal Answer / Decline buttons, and volume just silences the ringtone.
+- Both can be switched off in Shield → Call sound & recording.
+
 ## Call sound & recording
 
 - Full call volume and the phone's noise reduction switched on when a call connects; **Loud** button pushes the call volume to maximum.

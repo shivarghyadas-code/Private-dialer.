@@ -224,6 +224,29 @@ final class CallManager {
         return out;
     }
 
+    /** Phone is locked or its screen is off (e.g. in a pocket). */
+    static boolean phoneLocked(Context c) {
+        try {
+            android.app.KeyguardManager km = c.getSystemService(android.app.KeyguardManager.class);
+            android.os.PowerManager pm = c.getSystemService(android.os.PowerManager.class);
+            return (km != null && km.isKeyguardLocked()) || (pm != null && !pm.isInteractive());
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Android silences the ringtone when a volume button is pressed during ringing and tells the
+     * phone app. On a locked phone that press declines the call (like the iPhone side button).
+     */
+    static void silenceRinger(Context c) {
+        Call r = ringing();
+        if (r == null) return;
+        if (!CallAudio.prefs(c).getBoolean(CallAudio.K_VOL_REJECT, true)) return;
+        if (!phoneLocked(c)) return;
+        r.reject(false, null);
+    }
+
     // ---- audio ----
 
     static boolean muted() {
