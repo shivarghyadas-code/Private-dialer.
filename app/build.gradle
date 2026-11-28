@@ -15,8 +15,8 @@ android {
         applicationId 'com.shivarghya.dialer'
         minSdk 29          // Poco M3: Android 10+ (MIUI 12/13). Phone-app role needs Android 10.
         targetSdk 34
-        versionCode 2
-        versionName '1.1'
+        versionCode 3
+        versionName '1.2'
     }
 
     signingConfigs {

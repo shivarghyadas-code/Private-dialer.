@@ -5,56 +5,56 @@ import android.content.SharedPreferences;
 import android.media.AudioManager;
 
 /**
- * Call sound: full earpiece volume, the phone's own noise reduction, and "Extra loud"
- * (hearing-aid boost). The call audio itself runs inside the phone's modem, so these are
- * the switches an app can reach; how strong the effect is depends on the phone.
+ * Call sound: full earpiece volume and the phone's own noise reduction.
+ *
+ * Note: v1.1 had an "Extra loud" hearing-aid (HAC) mode. On the Poco M3 it cut the call audio
+ * and the microphone, so it is gone; every call now switches HAC off again to repair phones
+ * where it was left on.
  */
 final class CallAudio {
     private CallAudio() {}
 
-    static final String K_MAX_VOL = "max_volume", K_NOISE = "noise_reduction", K_LOUD = "extra_loud",
+    static final String K_MAX_VOL = "max_volume", K_NOISE = "noise_reduction",
             K_AUTO_REC = "auto_record", K_REC_SPEAKER = "record_speaker";
-
-    private static boolean loudOn;
 
     static SharedPreferences prefs(Context c) {
         return Shield.prefs(c);
     }
 
-    /** Called once when a call connects. */
-    static void onConnected(Context c) {
-        SharedPreferences p = prefs(c);
-        if (p.getBoolean(K_NOISE, true)) param(c, "noise_suppression=auto");
-        if (p.getBoolean(K_MAX_VOL, true)) maxVolume(c);
-        if (p.getBoolean(K_LOUD, false)) setLoud(c, true);
+    /** Undo the v1.1 hearing-aid mode in case it is still on. Safe to call any time. */
+    static void repair(Context c) {
+        param(c, "HACSetting=OFF");
+        prefs(c).edit().remove("extra_loud").apply();
     }
 
-    /** Called when the last call has ended: put the hearing-aid boost back. */
+    /** Called once when a call connects. */
+    static void onConnected(Context c) {
+        repair(c);
+        SharedPreferences p = prefs(c);
+        if (p.getBoolean(K_NOISE, true)) param(c, "noise_suppression=auto");
+        if (p.getBoolean(K_MAX_VOL, true)) maxVolume(c, false);
+    }
+
     static void onAllEnded(Context c) {
-        if (loudOn) {
-            param(c, "HACSetting=OFF");
-            loudOn = false;
+    }
+
+    static boolean atMax(Context c) {
+        try {
+            AudioManager am = c.getSystemService(AudioManager.class);
+            return am != null && am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+                    >= am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 
-    static boolean loud(Context c) {
-        return prefs(c).getBoolean(K_LOUD, false);
-    }
-
-    /** "Extra loud": hearing-aid mode (raises the earpiece on many phones) + full volume. Remembered for next calls. */
-    static void setLoud(Context c, boolean on) {
-        prefs(c).edit().putBoolean(K_LOUD, on).apply();
-        param(c, on ? "HACSetting=ON" : "HACSetting=OFF");
-        loudOn = on;
-        if (on) maxVolume(c);
-    }
-
-    static void maxVolume(Context c) {
+    /** Earpiece / speaker call volume to the top. showBar = show Android's volume bar. */
+    static void maxVolume(Context c, boolean showBar) {
         try {
             AudioManager am = c.getSystemService(AudioManager.class);
             if (am == null) return;
             int max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
-            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, max, 0);
+            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, max, showBar ? AudioManager.FLAG_SHOW_UI : 0);
         } catch (RuntimeException ignored) {
         }
     }

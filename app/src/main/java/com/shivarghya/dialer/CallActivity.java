@@ -1,8 +1,12 @@
 package com.shivarghya.dialer;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -15,7 +19,10 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -23,8 +30,14 @@ import android.widget.Toast;
 
 import java.util.List;
 
-/** The call screen: incoming (Answer / Decline), calling, talking (mute, speaker, keypad, hold, block). */
+/** The call screen: incoming (Answer / Decline), calling, talking (mute, speaker, keypad, hold, record, loud). */
 public class CallActivity extends Activity {
+
+    /** True while this screen is on top, so the incoming-call notification doesn't cover it. */
+    static volatile boolean visible;
+
+    private static final int TOP = 0xFF0F4250, BOTTOM = 0xFF06161D, DANGER_TOP = 0xFF5A1414;
+    private static final int GLASS = 0x24FFFFFF, GLASS_ON = 0xFFFFFFFF, SOFT = 0xB3FFFFFF;
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private final Runnable listener = this::refresh;
@@ -37,14 +50,19 @@ public class CallActivity extends Activity {
     };
 
     private Call call;
-    private TextView stateView, nameView, numberView, simView, warnView, dtmfView, otherText;
-    private LinearLayout avatarSlot, warnBox, incomingRow, controls, simBox, dtmfBox, otherBox;
-    private Button mute, speaker, keypad, hold, block, end, blockIncoming, record, loud;
-    private TextView recInfo;
-    private static final int REQ_MIC = 7;
-    private boolean finishing;
+    private View rootBg;
+    private TextView chip, recChip, stateView, nameView, numberView, warnView, dtmfView, otherText, recInfo, blockLink;
+    private FrameLayout avatarBox;
+    private View ring1, ring2;
+    private LinearLayout warnBox, incomingBox, controls, simBox, dtmfBox, otherBox;
+    private Round mute, speaker, keypad, hold, record, loud, end;
+    private Button blockBtn;
+    private boolean finishing, danger;
     private PowerManager.WakeLock prox;
     private String avatarFor;
+    private ValueAnimator pulse;
+    private Call simFor;
+    private static final int REQ_MIC = 7;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -52,8 +70,8 @@ public class CallActivity extends Activity {
         setShowWhenLocked(true);
         setTurnScreenOn(true);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().setStatusBarColor(Ui.NIGHT);
-        getWindow().setNavigationBarColor(Ui.NIGHT);
+        getWindow().setStatusBarColor(TOP);
+        getWindow().setNavigationBarColor(BOTTOM);
         build();
         handleAnswer(getIntent());
     }
@@ -76,6 +94,8 @@ public class CallActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        visible = true;
+        Notif.updateCalls(this);
         CallManager.listen(listener);
         h.removeCallbacks(tick);
         h.post(tick);
@@ -84,6 +104,8 @@ public class CallActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        visible = false;
+        Notif.updateCalls(this);
         CallManager.unlisten(listener);
         h.removeCallbacks(tick);
     }
@@ -91,6 +113,7 @@ public class CallActivity extends Activity {
     @Override
     protected void onDestroy() {
         proximity(false);
+        stopPulse();
         super.onDestroy();
     }
 
@@ -104,37 +127,125 @@ public class CallActivity extends Activity {
         return Ui.dp(this, v);
     }
 
-    // ---------------------------------------------------------------- layout
+    // ================================================================ layout
+
+    /** A round button with an icon and a label under it. */
+    private final class Round {
+        final LinearLayout root;
+        final TextView circle, label;
+        final int bg;
+        final int sizePx;
+
+        Round(String icon, String text, int sizeDp, int bg, Runnable click) {
+            this.bg = bg;
+            sizePx = dp(sizeDp);
+            root = new LinearLayout(CallActivity.this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setGravity(Gravity.CENTER_HORIZONTAL);
+            circle = new TextView(CallActivity.this);
+            circle.setText(icon);
+            circle.setGravity(Gravity.CENTER);
+            circle.setTextSize(sizeDp * 0.36f);
+            circle.setTextColor(Color.WHITE);
+            setBg(bg);
+            circle.setOnClickListener(v -> click.run());
+            root.addView(circle, new LinearLayout.LayoutParams(sizePx, sizePx));
+            label = Ui.text(CallActivity.this, text, 13, SOFT);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, dp(6), 0, 0);
+            root.addView(label, new LinearLayout.LayoutParams(-2, -2));
+        }
+
+        void setBg(int color) {
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(color);
+            circle.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x33FFFFFF), g, null));
+        }
+
+        void on(boolean active) {
+            setBg(active ? GLASS_ON : bg);
+            circle.setTextColor(active ? TOP : Color.WHITE);
+        }
+
+        void enabled(boolean e) {
+            root.setAlpha(e ? 1f : 0.35f);
+            circle.setEnabled(e);
+        }
+    }
+
+    private Round iconRound(int iconRes, String text, int sizeDp, int bg, Runnable click) {
+        Round r = new Round("", text, sizeDp, bg, click);
+        // Put a white vector icon on top of the circle.
+        FrameLayout f = new FrameLayout(this);
+        r.root.removeView(r.circle);
+        f.addView(r.circle, new FrameLayout.LayoutParams(r.sizePx, r.sizePx));
+        ImageView img = new ImageView(this);
+        img.setImageResource(iconRes);
+        img.setColorFilter(Color.WHITE);
+        int pad = Math.round(r.sizePx * 0.28f);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(r.sizePx - 2 * pad, r.sizePx - 2 * pad, Gravity.CENTER);
+        img.setClickable(false);
+        f.addView(img, lp);
+        r.root.addView(f, 0, new LinearLayout.LayoutParams(r.sizePx, r.sizePx));
+        return r;
+    }
 
     private void build() {
+        FrameLayout frame = new FrameLayout(this);
+        rootBg = frame;
+        setGradient(false);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(Ui.NIGHT);
+        frame.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(20), dp(36), dp(20), dp(28));
+        root.setPadding(dp(22), dp(28), dp(22), dp(26));
         scroll.addView(root, new ViewGroup.LayoutParams(-1, -1));
 
-        stateView = Ui.text(this, "", 18, 0xFFB0BEC5);
-        root.addView(stateView);
+        // Top chips: "Incoming call · SIM 1" and "● REC 00:42"
+        LinearLayout chips = new LinearLayout(this);
+        chips.setGravity(Gravity.CENTER);
+        chip = pill("", GLASS, Color.WHITE);
+        chips.addView(chip);
+        recChip = pill("", 0xFFD32F2F, Color.WHITE);
+        recChip.setVisibility(View.GONE);
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-2, -2);
+        rl.setMargins(dp(8), 0, 0, 0);
+        chips.addView(recChip, rl);
+        root.addView(chips);
 
-        avatarSlot = new LinearLayout(this);
-        avatarSlot.setGravity(Gravity.CENTER);
-        root.addView(avatarSlot, Ui.margins(this, -2, -2, 0, 18, 0, 10));
+        // Avatar with two pulsing rings
+        avatarBox = new FrameLayout(this);
+        int box = dp(190);
+        ring1 = ring();
+        ring2 = ring();
+        avatarBox.addView(ring1, new FrameLayout.LayoutParams(dp(130), dp(130), Gravity.CENTER));
+        avatarBox.addView(ring2, new FrameLayout.LayoutParams(dp(130), dp(130), Gravity.CENTER));
+        root.addView(avatarBox, Ui.margins(this, box, box, 0, 8, 0, 0));
 
-        nameView = Ui.bold(this, "", 30, Ui.WHITE);
+        nameView = Ui.bold(this, "", 32, Color.WHITE);
         nameView.setGravity(Gravity.CENTER);
+        nameView.setMaxLines(2);
         root.addView(nameView);
-        numberView = Ui.text(this, "", 18, 0xFFCFD8DC);
+        numberView = Ui.text(this, "", 18, SOFT);
         numberView.setGravity(Gravity.CENTER);
-        root.addView(numberView);
-        simView = Ui.text(this, "", 14, 0xFF90A4AE);
-        root.addView(simView, Ui.margins(this, -2, -2, 0, 4, 0, 0));
+        numberView.setLetterSpacing(0.04f);
+        root.addView(numberView, Ui.margins(this, -2, -2, 0, 4, 0, 0));
+        stateView = Ui.text(this, "", 17, 0xFF80CBC4);
+        stateView.setGravity(Gravity.CENTER);
+        stateView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        root.addView(stateView, Ui.margins(this, -2, -2, 0, 10, 0, 0));
 
-        warnBox = Ui.card(this, Ui.RED);
-        warnView = Ui.bold(this, "", 18, Ui.WHITE);
+        warnBox = new LinearLayout(this);
+        warnBox.setOrientation(LinearLayout.VERTICAL);
+        warnBox.setBackground(Ui.round(0xFFD32F2F, dp(18)));
+        warnBox.setPadding(dp(16), dp(14), dp(16), dp(14));
+        warnView = Ui.bold(this, "", 17, Color.WHITE);
         warnBox.addView(warnView);
         warnBox.setVisibility(View.GONE);
         root.addView(warnBox, Ui.margins(this, -1, -2, 0, 18, 0, 0));
@@ -142,7 +253,7 @@ public class CallActivity extends Activity {
         View spacer = new View(this);
         root.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
 
-        // SIM chooser (two SIMs and "ask every time")
+        // SIM chooser
         simBox = new LinearLayout(this);
         simBox.setOrientation(LinearLayout.VERTICAL);
         simBox.setVisibility(View.GONE);
@@ -152,30 +263,32 @@ public class CallActivity extends Activity {
         dtmfBox = new LinearLayout(this);
         dtmfBox.setOrientation(LinearLayout.VERTICAL);
         dtmfBox.setVisibility(View.GONE);
-        dtmfView = Ui.bold(this, "", 26, Ui.WHITE);
+        dtmfView = Ui.bold(this, "", 26, Color.WHITE);
         dtmfView.setGravity(Gravity.CENTER);
         dtmfBox.addView(dtmfView, new LinearLayout.LayoutParams(-1, dp(40)));
         String[] keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"};
         for (int r = 0; r < 4; r++) {
             LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER);
             for (int k = 0; k < 3; k++) {
                 final String key = keys[r * 3 + k];
-                Button b = Ui.button(this, key, 0xFF1F3E49, Ui.WHITE);
-                b.setTextSize(24);
-                b.setOnClickListener(v -> dtmf(key.charAt(0)));
-                row.addView(b, weighted(56));
+                Round b = new Round(key, "", 62, GLASS, () -> dtmf(key.charAt(0)));
+                b.circle.setTextSize(26);
+                b.label.setVisibility(View.GONE);
+                row.addView(b.root, cell());
             }
             dtmfBox.addView(row);
         }
         root.addView(dtmfBox, Ui.margins(this, -1, -2, 0, 12, 0, 0));
 
         // Another call on hold
-        otherBox = Ui.card(this, 0xFF1F3E49);
-        otherBox.setOrientation(LinearLayout.HORIZONTAL);
+        otherBox = new LinearLayout(this);
         otherBox.setGravity(Gravity.CENTER_VERTICAL);
-        otherText = Ui.text(this, "", 16, Ui.WHITE);
+        otherBox.setBackground(Ui.round(GLASS, dp(18)));
+        otherBox.setPadding(dp(16), dp(10), dp(10), dp(10));
+        otherText = Ui.text(this, "", 16, Color.WHITE);
         otherBox.addView(otherText, new LinearLayout.LayoutParams(0, -2, 1f));
-        Button swap = Ui.button(this, "Switch", Ui.GREEN, Ui.WHITE);
+        Button swap = Ui.button(this, "Switch", Ui.GREEN, Color.WHITE);
         swap.setOnClickListener(v -> {
             Call other = CallManager.secondary(call);
             if (other != null && CallManager.state(other) == Call.STATE_HOLDING) other.unhold();
@@ -184,109 +297,157 @@ public class CallActivity extends Activity {
         otherBox.setVisibility(View.GONE);
         root.addView(otherBox, Ui.margins(this, -1, -2, 0, 12, 0, 0));
 
-        // In-call buttons
+        // In-call controls: 2 rows of round buttons
         controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout r1 = new LinearLayout(this);
-        mute = control("🎤  Mute");
-        mute.setOnClickListener(v -> CallManager.setMuted(!CallManager.muted()));
-        speaker = control("🔊  Speaker");
-        speaker.setOnClickListener(v -> CallManager.setSpeaker(!CallManager.onSpeaker()));
-        keypad = control("⌨  Keypad");
-        keypad.setOnClickListener(v -> {
+        mute = new Round("🎙", "Mute", 66, GLASS, () -> CallManager.setMuted(!CallManager.muted()));
+        speaker = new Round("🔊", "Speaker", 66, GLASS, () -> CallManager.setSpeaker(!CallManager.onSpeaker()));
+        keypad = new Round("⌨", "Keypad", 66, GLASS, () -> {
             dtmfBox.setVisibility(dtmfBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
             refresh();
         });
-        r1.addView(mute, weighted(64));
-        r1.addView(speaker, weighted(64));
-        r1.addView(keypad, weighted(64));
-        LinearLayout r2 = new LinearLayout(this);
-        hold = control("⏸  Hold");
-        hold.setOnClickListener(v -> {
+        hold = new Round("⏸", "Hold", 66, GLASS, () -> {
             if (call == null) return;
             if (CallManager.state(call) == Call.STATE_HOLDING) call.unhold();
             else call.hold();
         });
-        record = control("⏺  Record");
-        record.setOnClickListener(v -> toggleRecord());
-        loud = control("📢  Extra loud");
-        loud.setOnClickListener(v -> {
-            boolean on = !CallAudio.loud(this);
-            CallAudio.setLoud(this, on);
-            Toast.makeText(this, on ? "Extra loud ON (stays on for next calls)" : "Extra loud OFF",
-                    Toast.LENGTH_SHORT).show();
-            refresh();
+        record = new Round("⏺", "Record", 66, GLASS, this::toggleRecord);
+        loud = new Round("📢", "Loud", 66, GLASS, () -> {
+            CallAudio.maxVolume(this, true);
+            Toast.makeText(this, "Call volume at maximum", Toast.LENGTH_SHORT).show();
+            h.postDelayed(this::refresh, 300);
         });
-        r2.addView(hold, weighted(64));
-        r2.addView(record, weighted(64));
-        r2.addView(loud, weighted(64));
-        LinearLayout r3 = new LinearLayout(this);
-        block = control("⛔  Block this number");
-        block.setOnClickListener(v -> askBlock());
-        r3.addView(block, weighted(56));
+        LinearLayout r1 = new LinearLayout(this);
+        r1.addView(mute.root, cell());
+        r1.addView(speaker.root, cell());
+        r1.addView(keypad.root, cell());
+        LinearLayout r2 = new LinearLayout(this);
+        r2.addView(hold.root, cell());
+        r2.addView(record.root, cell());
+        r2.addView(loud.root, cell());
         controls.addView(r1);
-        controls.addView(r2);
-        controls.addView(r3);
-        recInfo = Ui.bold(this, "", 15, Ui.WHITE);
-        recInfo.setBackground(Ui.round(Ui.ORANGE, dp(12)));
-        recInfo.setPadding(dp(12), dp(10), dp(12), dp(10));
+        controls.addView(r2, Ui.margins(this, -1, -2, 0, 14, 0, 0));
+        recInfo = Ui.bold(this, "", 14, Color.WHITE);
+        recInfo.setBackground(Ui.round(Ui.ORANGE, dp(14)));
+        recInfo.setPadding(dp(14), dp(10), dp(14), dp(10));
         recInfo.setOnClickListener(v -> openAccessibility());
         recInfo.setVisibility(View.GONE);
-        controls.addView(recInfo, Ui.margins(this, -1, -2, 5, 6, 5, 0));
+        controls.addView(recInfo, Ui.margins(this, -1, -2, 0, 12, 0, 0));
         root.addView(controls, Ui.margins(this, -1, -2, 0, 12, 0, 0));
 
-        // Incoming: Decline / Answer
-        LinearLayout incoming = new LinearLayout(this);
-        incoming.setOrientation(LinearLayout.VERTICAL);
-        incomingRow = incoming;
+        // Incoming: big round Decline / Answer
+        incomingBox = new LinearLayout(this);
+        incomingBox.setOrientation(LinearLayout.VERTICAL);
         LinearLayout ans = new LinearLayout(this);
-        Button decline = Ui.button(this, "✕  Decline", Ui.RED, Ui.WHITE);
-        decline.setTextSize(20);
-        decline.setOnClickListener(v -> {
+        ans.setGravity(Gravity.CENTER);
+        Round decline = iconRound(R.drawable.ic_stat_end, "Decline", 80, 0xFFE53935, () -> {
             Call r = CallManager.ringing();
             if (r != null) r.reject(false, null);
         });
-        Button answer = Ui.button(this, "📞  Answer", Ui.GREEN, Ui.WHITE);
-        answer.setTextSize(20);
-        answer.setOnClickListener(v -> {
+        Round answer = iconRound(R.drawable.ic_stat_call, "Answer", 80, 0xFF22B573, () -> {
             Call r = CallManager.ringing();
             if (r != null) r.answer(VideoProfile.STATE_AUDIO_ONLY);
         });
-        ans.addView(decline, weighted(72));
-        ans.addView(answer, weighted(72));
-        incoming.addView(ans);
-        blockIncoming = Ui.button(this, "⛔  Block this number", 0xFF1F3E49, 0xFFFFCDD2);
-        blockIncoming.setOnClickListener(v -> askBlock());
-        incoming.addView(blockIncoming, Ui.margins(this, -1, dp(50), 6, 10, 6, 0));
-        root.addView(incoming, Ui.margins(this, -1, -2, 0, 16, 0, 0));
+        decline.label.setTextSize(15);
+        answer.label.setTextSize(15);
+        ans.addView(decline.root, new LinearLayout.LayoutParams(0, -2, 1f));
+        ans.addView(answer.root, new LinearLayout.LayoutParams(0, -2, 1f));
+        incomingBox.addView(ans);
+        blockLink = Ui.bold(this, "⛔  Block this number", 15, 0xFFFFCDD2);
+        blockLink.setGravity(Gravity.CENTER);
+        blockLink.setPadding(dp(12), dp(18), dp(12), dp(4));
+        blockLink.setOnClickListener(v -> askBlock());
+        incomingBox.addView(blockLink);
+        root.addView(incomingBox, Ui.margins(this, -1, -2, 0, 16, 0, 0));
+        // Gentle bounce on the Answer button
+        answerBounce(answer.root);
 
-        end = Ui.button(this, "End call", Ui.RED, Ui.WHITE);
-        end.setTextSize(22);
-        end.setOnClickListener(v -> {
+        // End call + block (while talking)
+        end = iconRound(R.drawable.ic_stat_end, "End call", 76, 0xFFE53935, () -> {
             if (call != null) call.disconnect();
         });
-        root.addView(end, Ui.margins(this, -1, dp(68), 6, 18, 6, 0));
+        root.addView(end.root, Ui.margins(this, -2, -2, 0, 22, 0, 0));
+        blockBtn = Ui.button(this, "⛔  Block this number", GLASS, 0xFFFFCDD2);
+        blockBtn.setOnClickListener(v -> askBlock());
+        root.addView(blockBtn, Ui.margins(this, -1, dp(46), 20, 14, 20, 0));
 
-        setContentView(scroll);
+        setContentView(frame);
     }
 
-    private Button control(String label) {
-        Button b = Ui.button(this, label, 0xFF1F3E49, Ui.WHITE);
-        b.setTextSize(15);
-        return b;
+    private TextView pill(String s, int bg, int fg) {
+        TextView t = Ui.bold(this, s, 13, fg);
+        t.setBackground(Ui.round(bg, dp(16)));
+        t.setPadding(dp(14), dp(6), dp(14), dp(6));
+        return t;
     }
 
-    private LinearLayout.LayoutParams weighted(int heightDp) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(heightDp), 1f);
-        lp.setMargins(dp(5), dp(5), dp(5), dp(5));
-        return lp;
+    private View ring() {
+        View v = new View(this);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(0x2280CBC4);
+        g.setStroke(dp(2), 0x6680CBC4);
+        v.setBackground(g);
+        v.setAlpha(0f);
+        return v;
     }
 
-    private void toggled(Button b, boolean on) {
-        b.setBackground(Ui.ripple(on ? Ui.GREEN : 0xFF1F3E49, dp(22)));
+    private LinearLayout.LayoutParams cell() {
+        return new LinearLayout.LayoutParams(0, -2, 1f);
     }
 
-    // ---------------------------------------------------------------- state
+    private void setGradient(boolean warn) {
+        danger = warn;
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{warn ? DANGER_TOP : TOP, BOTTOM});
+        rootBg.setBackground(g);
+        getWindow().setStatusBarColor(warn ? DANGER_TOP : TOP);
+    }
+
+    private void answerBounce(View v) {
+        ValueAnimator a = ValueAnimator.ofFloat(1f, 1.08f);
+        a.setDuration(700);
+        a.setRepeatMode(ValueAnimator.REVERSE);
+        a.setRepeatCount(ValueAnimator.INFINITE);
+        a.addUpdateListener(an -> {
+            float s = (float) an.getAnimatedValue();
+            v.setScaleX(s);
+            v.setScaleY(s);
+        });
+        a.start();
+    }
+
+    private void startPulse() {
+        if (pulse != null) return;
+        pulse = ValueAnimator.ofFloat(0f, 1f);
+        pulse.setDuration(1800);
+        pulse.setRepeatCount(ValueAnimator.INFINITE);
+        pulse.setInterpolator(new AccelerateDecelerateInterpolator());
+        pulse.addUpdateListener(an -> {
+            float f = (float) an.getAnimatedValue();
+            wave(ring1, f);
+            wave(ring2, (f + 0.5f) % 1f);
+        });
+        pulse.start();
+    }
+
+    private static void wave(View r, float f) {
+        float s = 1f + f * 0.42f;
+        r.setScaleX(s);
+        r.setScaleY(s);
+        r.setAlpha(1f - f);
+    }
+
+    private void stopPulse() {
+        if (pulse != null) {
+            pulse.cancel();
+            pulse = null;
+        }
+        ring1.setAlpha(0f);
+        ring2.setAlpha(0f);
+    }
+
+    // ================================================================ state
 
     private void refresh() {
         Call c = CallManager.primary();
@@ -302,52 +463,68 @@ public class CallActivity extends Activity {
         String name = num == null ? "Private number" : saved != null ? saved : Num.pretty(num);
         nameView.setText(name);
         numberView.setText(saved != null ? Num.pretty(num) : num == null ? "" : "Not in your contacts");
-        String key = name + (saved == null);
-        if (!key.equals(avatarFor)) {
-            avatarFor = key;
-            avatarSlot.removeAllViews();
-            avatarSlot.addView(Ui.avatar(this, name, false, 96));
-        }
-        simView.setText(simLabel(c));
-        stateView.setText(stateText(c, s));
 
         String warn = Shield.warningFor(this, num);
-        warnBox.setVisibility(warn == null ? View.GONE : View.VISIBLE);
-        if (warn != null) warnView.setText("⚠ " + warn);
+        boolean isWarn = warn != null;
+        if (isWarn != danger) setGradient(isWarn);
+        String key = name + "|" + isWarn;
+        if (!key.equals(avatarFor)) {
+            avatarFor = key;
+            if (avatarBox.getChildCount() > 2) avatarBox.removeViewAt(2);
+            TextView av = Ui.avatar(this, name, isWarn, 116);
+            av.setLayoutParams(new FrameLayout.LayoutParams(dp(116), dp(116), Gravity.CENTER));
+            av.setElevation(dp(6));
+            avatarBox.addView(av);
+        }
+        warnBox.setVisibility(isWarn ? View.VISIBLE : View.GONE);
+        if (isWarn) warnView.setText("⚠  " + warn);
 
         boolean ringing = s == Call.STATE_RINGING;
         boolean talking = s == Call.STATE_ACTIVE || s == Call.STATE_HOLDING;
         boolean dialing = s == Call.STATE_DIALING || s == Call.STATE_CONNECTING || s == Call.STATE_NEW;
         boolean select = s == Call.STATE_SELECT_PHONE_ACCOUNT;
 
-        incomingRow.setVisibility(ringing ? View.VISIBLE : View.GONE);
-        end.setVisibility(ringing ? View.GONE : View.VISIBLE);
+        String sim = simLabel(c);
+        String top = ringing ? "📞  Incoming call" : dialing ? "📞  Calling" : talking ? "📞  On call" : "📞  Call";
+        chip.setText(sim.isEmpty() ? top : top + "  ·  " + sim);
+        stateView.setText(stateText(c, s));
+        if (ringing || dialing) startPulse();
+        else stopPulse();
+
+        incomingBox.setVisibility(ringing ? View.VISIBLE : View.GONE);
+        end.root.setVisibility(ringing ? View.GONE : View.VISIBLE);
         controls.setVisibility(talking || dialing ? View.VISIBLE : View.GONE);
         if (!talking && !dialing) dtmfBox.setVisibility(View.GONE);
         boolean stranger = num != null && saved == null;
-        blockIncoming.setVisibility(stranger ? View.VISIBLE : View.GONE);
-        block.setVisibility(stranger ? View.VISIBLE : View.GONE);
-        hold.setEnabled(talking);
-        hold.setAlpha(talking ? 1f : 0.4f);
+        blockLink.setVisibility(stranger ? View.VISIBLE : View.GONE);
+        blockBtn.setVisibility(stranger && !ringing ? View.VISIBLE : View.GONE);
+
+        hold.enabled(talking);
+        hold.on(s == Call.STATE_HOLDING);
+        hold.label.setText(s == Call.STATE_HOLDING ? "Resume" : "Hold");
+        mute.on(CallManager.muted());
+        mute.label.setText(CallManager.muted() ? "Muted" : "Mute");
+        speaker.on(CallManager.onSpeaker());
+        keypad.on(dtmfBox.getVisibility() == View.VISIBLE);
+        loud.on(CallAudio.atMax(this));
         boolean canRec = talking || RecorderService.running;
-        record.setEnabled(canRec);
-        record.setAlpha(canRec ? 1f : 0.4f);
-        hold.setText(s == Call.STATE_HOLDING ? "▶  Resume" : "⏸  Hold");
-        toggled(hold, s == Call.STATE_HOLDING);
-        toggled(mute, CallManager.muted());
-        mute.setText(CallManager.muted() ? "🎤  Muted" : "🎤  Mute");
-        toggled(speaker, CallManager.onSpeaker());
-        toggled(keypad, dtmfBox.getVisibility() == View.VISIBLE);
-        toggled(loud, CallAudio.loud(this));
+        record.enabled(canRec);
         if (RecorderService.running) {
-            record.setText("⏹  " + Ui.timer(System.currentTimeMillis() - RecorderService.startedAt));
-            record.setBackground(Ui.ripple(Ui.RED, dp(22)));
+            String t = Ui.timer(System.currentTimeMillis() - RecorderService.startedAt);
+            record.setBg(0xFFE53935);
+            record.circle.setTextColor(Color.WHITE);
+            record.circle.setText("⏹");
+            record.label.setText("Stop " + t);
+            recChip.setText("●  REC  " + t);
+            recChip.setVisibility(View.VISIBLE);
         } else {
-            record.setText("⏺  Record");
-            toggled(record, false);
+            record.on(false);
+            record.circle.setText("⏺");
+            record.label.setText("Record");
+            recChip.setVisibility(View.GONE);
         }
         if (RecorderService.running && RecorderService.silent) {
-            recInfo.setText("⚠ The recording is getting no sound. Tap here and turn on "
+            recInfo.setText("⚠  The recording is getting no sound. Tap here and turn on "
                     + "\"Private Dialer call recording\" in Accessibility.");
             recInfo.setVisibility(View.VISIBLE);
         } else {
@@ -360,7 +537,7 @@ public class CallActivity extends Activity {
         if (other != null && !ringing) {
             String on = CallManager.number(other);
             otherText.setText((on == null ? "Private number" : Contacts.name(this, on))
-                    + (CallManager.state(other) == Call.STATE_HOLDING ? " · on hold" : ""));
+                    + (CallManager.state(other) == Call.STATE_HOLDING ? "  ·  on hold" : ""));
             otherBox.setVisibility(View.VISIBLE);
         } else {
             otherBox.setVisibility(View.GONE);
@@ -372,7 +549,7 @@ public class CallActivity extends Activity {
 
     private String stateText(Call c, int s) {
         switch (s) {
-            case Call.STATE_RINGING: return "Incoming call";
+            case Call.STATE_RINGING: return "is calling you…";
             case Call.STATE_NEW:
             case Call.STATE_DIALING:
             case Call.STATE_CONNECTING: return "Calling…";
@@ -402,14 +579,12 @@ public class CallActivity extends Activity {
         try {
             List<PhoneAccountHandle> sims = Dial.sims(this);
             if (sims.size() < 2) return "";
-            PhoneAccountHandle h = c.getDetails().getAccountHandle();
-            for (int i = 0; i < sims.size(); i++) if (sims.get(i).equals(h)) return Dial.simLabel(this, h, i);
+            PhoneAccountHandle ph = c.getDetails().getAccountHandle();
+            for (int i = 0; i < sims.size(); i++) if (sims.get(i).equals(ph)) return Dial.simLabel(this, ph, i);
         } catch (RuntimeException ignored) {
         }
         return "";
     }
-
-    private Call simFor;
 
     private void showSimChooser(Call c) {
         if (c == null) {
@@ -424,13 +599,13 @@ public class CallActivity extends Activity {
         List<PhoneAccountHandle> sims = Dial.sims(this);
         for (int i = 0; i < sims.size(); i++) {
             final PhoneAccountHandle sim = sims.get(i);
-            Button b = Ui.button(this, "📞  " + Dial.simLabel(this, sim, i), Ui.GREEN, Ui.WHITE);
+            Button b = Ui.button(this, "📞  " + Dial.simLabel(this, sim, i), 0xFF22B573, Color.WHITE);
             b.setTextSize(19);
             b.setOnClickListener(v -> c.phoneAccountSelected(sim, false));
             simBox.addView(b, Ui.margins(this, -1, dp(60), 6, 6, 6, 6));
         }
         if (sims.isEmpty()) {
-            Button b = Ui.button(this, "📞  Call", Ui.GREEN, Ui.WHITE);
+            Button b = Ui.button(this, "📞  Call", 0xFF22B573, Color.WHITE);
             b.setOnClickListener(v -> c.phoneAccountSelected(null, false));
             simBox.addView(b, Ui.margins(this, -1, dp(60), 6, 6, 6, 6));
         }
@@ -438,12 +613,16 @@ public class CallActivity extends Activity {
 
     private void ended(Call last) {
         proximity(false);
-        incomingRow.setVisibility(View.GONE);
+        stopPulse();
+        incomingBox.setVisibility(View.GONE);
         controls.setVisibility(View.GONE);
         dtmfBox.setVisibility(View.GONE);
         simBox.setVisibility(View.GONE);
         otherBox.setVisibility(View.GONE);
-        end.setVisibility(View.GONE);
+        end.root.setVisibility(View.GONE);
+        blockBtn.setVisibility(View.GONE);
+        recChip.setVisibility(View.GONE);
+        chip.setText("📞  Call ended");
         stateView.setText(last == null ? "Call ended" : endedText(last));
         if (!finishing) {
             finishing = true;
@@ -454,7 +633,7 @@ public class CallActivity extends Activity {
         }
     }
 
-    // ---------------------------------------------------------------- actions
+    // ================================================================ actions
 
     private void dtmf(char key) {
         if (call == null) return;
@@ -468,7 +647,7 @@ public class CallActivity extends Activity {
     private void toggleRecord() {
         if (RecorderService.running) {
             RecorderService.stop();
-            Toast.makeText(this, "Recording saved", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Recording saved — see the Recordings tab", Toast.LENGTH_SHORT).show();
             return;
         }
         if (!RecorderService.canRecord(this)) {

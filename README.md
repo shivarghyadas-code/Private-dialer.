@@ -18,8 +18,9 @@ Private Dialer checks every incoming SMS (offline, nothing leaves the phone). Wh
 
 ## Call sound & recording
 
-- Full call volume and the phone's noise reduction switched on when a call connects; **Extra loud** button (hearing-aid boost).
-- **Record** button on the call screen (no beep, the call is not touched), optional auto-record. Saved in Recordings/Call Recordings; listed in Recents → 🎙 Recorded.
+- Full call volume and the phone's noise reduction switched on when a call connects; **Loud** button pushes the call volume to maximum.
+  (The v1.1 hearing-aid boost cut the audio on the Poco M3, so it was removed; every call switches it off again.)
+- **Record** button on the call screen (no beep, the call is not touched), optional auto-record. Saved in Recordings/Call Recordings; listed in the 🎙 Recordings tab (search, grouped by day, built-in player, share, delete).
 - Android only allows recording the microphone, and only with "Private Dialer call recording" turned on in Accessibility. His voice records clearly; the other person is clear on speaker.
 
 Saved contacts are never blocked automatically.
@@ -36,4 +37,6 @@ Private Messages stays the SMS app. Private Dialer only reads a copy of each SMS
 ## Build
 
 GitHub Actions builds the APK on every push (`.github/workflows/build.yml`).
+The signing key is `signing/release.jks.enc`, unlocked by the `KEYSTORE_PASS` repo secret, so every build is signed the same way and installs as an update.
+Latest APK: https://github.com/shivarghyadas-code/Private-dialer./releases/latest/download/Private-Dialer.apk
 The detector's tests are in `tests/` (`javac` + `java`, no Android needed).

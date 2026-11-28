@@ -55,14 +55,14 @@ import java.util.concurrent.Executors;
 /** Home: Keypad, Recents, Contacts, Scam Shield. */
 public class MainActivity extends Activity {
 
-    static final int T_KEYPAD = 0, T_RECENTS = 1, T_CONTACTS = 2, T_SHIELD = 3;
+    static final int T_KEYPAD = 0, T_RECENTS = 1, T_CONTACTS = 2, T_RECORDINGS = 3, T_SHIELD = 4;
     private static final int REQ_PERMS = 1, REQ_DIALER = 2, REQ_SCREENING = 3;
 
     private int tab = T_KEYPAD;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Button[] tabButtons = new Button[4];
-    private final View[] pages = new View[4];
+    private final Button[] tabButtons = new Button[5];
+    private final View[] pages = new View[5];
     private LinearLayout setupBox;
     private Button callBanner;
     private FrameLayout content;
@@ -74,12 +74,29 @@ public class MainActivity extends Activity {
     private TextView typedView, matchView;
     private final StringBuilder typed = new StringBuilder();
     // recents
-    private final RowAdapter recentsAdapter = new RowAdapter(o -> o instanceof Recordings.Item
-            ? recordingRow((Recordings.Item) o) : recentRow((Recents.Row) o));
+    private final RowAdapter recentsAdapter = new RowAdapter(o -> recentRow((Recents.Row) o));
     private TextView recentsEmpty;
-    private boolean missedOnly, recordingsMode;
-    private Button allBtn, missedBtn, recBtn;
+    private boolean missedOnly;
+    private Button allBtn, missedBtn;
+    // recordings
+    private final RowAdapter recAdapter = new RowAdapter(o -> o instanceof String
+            ? dayHeader((String) o) : recordingRow((Recordings.Item) o));
+    private List<Recordings.Item> recordings = new ArrayList<>();
+    private EditText recSearch;
+    private TextView recEmpty, recSummary;
+    private LinearLayout playerBar;
+    private TextView playerTitle, playerTime;
+    private Button playerToggle;
+    private android.widget.SeekBar playerSeek;
+    private Recordings.Item playing;
     private android.media.MediaPlayer player;
+    private final Runnable playerTick = new Runnable() {
+        @Override
+        public void run() {
+            updatePlayer();
+            if (player != null) main.postDelayed(this, 250);
+        }
+    };
     private Set<String> blockedKeys = new HashSet<>();
     // contacts
     private final RowAdapter contactsAdapter = new RowAdapter(o -> contactRow((Contacts.Entry) o));
@@ -93,6 +110,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Notif.channels(this);
+        CallAudio.repair(this);       // switch off the old v1.1 "extra loud" mode if it was left on
         if (state != null) tab = state.getInt("tab", T_KEYPAD);
 
         getWindow().setStatusBarColor(Ui.WHITE);
@@ -127,6 +145,7 @@ public class MainActivity extends Activity {
         pages[T_KEYPAD] = buildKeypad();
         pages[T_RECENTS] = buildRecents();
         pages[T_CONTACTS] = buildContacts();
+        pages[T_RECORDINGS] = buildRecordings();
         pages[T_SHIELD] = buildShield();
         for (View p : pages) {
             p.setVisibility(View.GONE);
@@ -136,15 +155,15 @@ public class MainActivity extends Activity {
         LinearLayout tabs = new LinearLayout(this);
         tabs.setBackgroundColor(Ui.WHITE);
         tabs.setPadding(dp(4), dp(4), dp(4), dp(6));
-        String[] names = {"⌨\nKeypad", "🕘\nRecents", "👤\nContacts", "🛡\nShield"};
-        for (int i = 0; i < 4; i++) {
+        String[] names = {"⌨\nKeypad", "🕘\nRecents", "👤\nContacts", "🎙\nRecordings", "🛡\nShield"};
+        for (int i = 0; i < names.length; i++) {
             final int idx = i;
             Button b = Ui.button(this, names[i], Ui.WHITE, Ui.GREY);
-            b.setTextSize(14);
+            b.setTextSize(12);
             b.setPadding(0, dp(4), 0, dp(4));
             b.setOnClickListener(v -> select(idx));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(62), 1f);
-            lp.setMargins(dp(3), 0, dp(3), 0);
+            lp.setMargins(dp(2), 0, dp(2), 0);
             tabs.addView(b, lp);
             tabButtons[i] = b;
         }
@@ -235,7 +254,7 @@ public class MainActivity extends Activity {
 
     private void select(int t) {
         tab = t;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < pages.length; i++) {
             pages[i].setVisibility(i == t ? View.VISIBLE : View.GONE);
             boolean on = i == t;
             tabButtons[i].setBackground(Ui.ripple(on ? Ui.GREEN_BG : Ui.WHITE, dp(18)));
@@ -248,6 +267,7 @@ public class MainActivity extends Activity {
         if (t == T_RECENTS) loadRecents();
         else if (t == T_CONTACTS) loadContacts();
         else if (t == T_SHIELD) refreshShield();
+        else if (t == T_RECORDINGS) loadRecordings();
         else updateTyped();
     }
 
@@ -621,18 +641,11 @@ public class MainActivity extends Activity {
         allBtn = Ui.button(this, "All calls", Ui.WHITE, Ui.DARK);
         allBtn.setOnClickListener(v -> {
             missedOnly = false;
-            recordingsMode = false;
             loadRecents();
         });
         missedBtn = Ui.button(this, "Missed", Ui.WHITE, Ui.DARK);
         missedBtn.setOnClickListener(v -> {
             missedOnly = true;
-            recordingsMode = false;
-            loadRecents();
-        });
-        recBtn = Ui.button(this, "🎙 Recorded", Ui.WHITE, Ui.DARK);
-        recBtn.setOnClickListener(v -> {
-            recordingsMode = true;
             loadRecents();
         });
         LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(0, dp(44), 1f);
@@ -641,23 +654,14 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams fl2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
         fl2.setMargins(dp(4), 0, dp(4), 0);
         filters.addView(missedBtn, fl2);
-        LinearLayout.LayoutParams fl3 = new LinearLayout.LayoutParams(0, dp(44), 1.2f);
-        fl3.setMargins(dp(4), 0, dp(4), 0);
-        filters.addView(recBtn, fl3);
         page.addView(filters);
 
         FrameLayout box = new FrameLayout(this);
         ListView list = list();
         list.setAdapter(recentsAdapter);
-        list.setOnItemClickListener((p, v, pos, id) -> {
-            Object o = recentsAdapter.getItem(pos);
-            if (o instanceof Recordings.Item) play((Recordings.Item) o);
-            else Dial.call(this, ((Recents.Row) o).number);
-        });
+        list.setOnItemClickListener((p, v, pos, id) -> Dial.call(this, ((Recents.Row) recentsAdapter.getItem(pos)).number));
         list.setOnItemLongClickListener((p, v, pos, id) -> {
-            Object o = recentsAdapter.getItem(pos);
-            if (o instanceof Recordings.Item) recordingOptions((Recordings.Item) o);
-            else options(((Recents.Row) o).number);
+            options(((Recents.Row) recentsAdapter.getItem(pos)).number);
             return true;
         });
         box.addView(list);
@@ -684,25 +688,10 @@ public class MainActivity extends Activity {
     }
 
     private void loadRecents() {
-        boolean all = !missedOnly && !recordingsMode, mis = missedOnly && !recordingsMode;
-        allBtn.setBackground(Ui.ripple(all ? Ui.GREEN_BG : Ui.WHITE, dp(22)));
-        allBtn.setTextColor(all ? Ui.GREEN : Ui.DARK);
-        missedBtn.setBackground(Ui.ripple(mis ? Ui.RED_BG : Ui.WHITE, dp(22)));
-        missedBtn.setTextColor(mis ? Ui.RED : Ui.DARK);
-        recBtn.setBackground(Ui.ripple(recordingsMode ? 0xFFE8F0FE : Ui.WHITE, dp(22)));
-        recBtn.setTextColor(recordingsMode ? Ui.BLUE : Ui.DARK);
-        if (recordingsMode) {
-            io.execute(() -> {
-                List<Recordings.Item> items = Recordings.list(this);
-                main.post(() -> {
-                    if (!recordingsMode) return;
-                    recentsAdapter.set(items);
-                    recentsEmpty.setText("No recorded calls yet.\nTap ⏺ Record during a call.");
-                    recentsEmpty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
-                });
-            });
-            return;
-        }
+        allBtn.setBackground(Ui.ripple(missedOnly ? Ui.WHITE : Ui.GREEN_BG, dp(22)));
+        allBtn.setTextColor(missedOnly ? Ui.DARK : Ui.GREEN);
+        missedBtn.setBackground(Ui.ripple(missedOnly ? Ui.RED_BG : Ui.WHITE, dp(22)));
+        missedBtn.setTextColor(missedOnly ? Ui.RED : Ui.DARK);
         if (!Recents.canRead(this)) {
             recentsAdapter.set(new ArrayList<>());
             recentsEmpty.setText("Allow \"Call logs\" permission to see your calls (step at the top).");
@@ -720,7 +709,6 @@ public class MainActivity extends Activity {
             for (Recents.Row r : rows) Contacts.lookup(this, r.number);   // warm the name cache off the main thread
             final Set<String> k = keys;
             main.post(() -> {
-                if (recordingsMode) return;
                 blockedKeys = k;
                 recentsAdapter.set(rows);
                 recentsEmpty.setText(missed ? "No missed calls" : "No calls yet");
@@ -780,27 +768,207 @@ public class MainActivity extends Activity {
         return wrap;
     }
 
+    // ================================================================ recordings
+
+    private View buildRecordings() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setPadding(dp(18), dp(16), dp(18), dp(16));
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR, new int[]{0xFF0F4250, 0xFF1B8A5A});
+        g.setCornerRadius(dp(20));
+        head.setBackground(g);
+        head.addView(Ui.bold(this, "🎙  Call recordings", 21, Ui.WHITE));
+        recSummary = Ui.text(this, "", 14, 0xDDFFFFFF);
+        head.addView(recSummary);
+        TextView where = Ui.text(this, "Saved on the phone in  Recordings › Call Recordings", 13, 0xB3FFFFFF);
+        where.setPadding(0, dp(4), 0, 0);
+        head.addView(where);
+        page.addView(head, Ui.margins(this, -1, -2, 12, 10, 12, 4));
+
+        recSearch = new EditText(this);
+        recSearch.setHint("🔍  Search by name");
+        recSearch.setSingleLine(true);
+        recSearch.setTextSize(16);
+        recSearch.setBackground(Ui.round(Ui.WHITE, dp(22)));
+        recSearch.setPadding(dp(16), 0, dp(16), 0);
+        recSearch.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable e) {
+                filterRecordings();
+            }
+        });
+        page.addView(recSearch, Ui.margins(this, -1, dp(46), 12, 8, 12, 4));
+
+        FrameLayout box = new FrameLayout(this);
+        ListView list = list();
+        list.setAdapter(recAdapter);
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            Object o = recAdapter.getItem(pos);
+            if (o instanceof Recordings.Item) play((Recordings.Item) o);
+        });
+        list.setOnItemLongClickListener((p, v, pos, id) -> {
+            Object o = recAdapter.getItem(pos);
+            if (o instanceof Recordings.Item) recordingOptions((Recordings.Item) o);
+            return true;
+        });
+        box.addView(list);
+        recEmpty = emptyText("No recorded calls yet.\n\nDuring a call, tap ⏺ Record.\nRecordings will appear here.");
+        box.addView(recEmpty);
+        page.addView(box, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // Player bar (shown while playing)
+        playerBar = new LinearLayout(this);
+        playerBar.setOrientation(LinearLayout.VERTICAL);
+        playerBar.setBackground(Ui.round(0xFF0F2F38, dp(20)));
+        playerBar.setPadding(dp(16), dp(12), dp(12), dp(10));
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        playerTitle = Ui.bold(this, "", 15, Ui.WHITE);
+        playerTitle.setSingleLine(true);
+        playerTitle.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(playerTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button shareBtn = Ui.button(this, "📤", 0x33FFFFFF, Ui.WHITE);
+        shareBtn.setOnClickListener(v -> {
+            if (playing != null) share(playing);
+        });
+        top.addView(shareBtn, new LinearLayout.LayoutParams(dp(48), dp(40)));
+        Button close = Ui.button(this, "✕", 0x33FFFFFF, Ui.WHITE);
+        close.setOnClickListener(v -> stopPlayer());
+        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(dp(48), dp(40));
+        cl.setMargins(dp(6), 0, 0, 0);
+        top.addView(close, cl);
+        playerBar.addView(top);
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        playerToggle = Ui.button(this, "⏸", Ui.GREEN, Ui.WHITE);
+        playerToggle.setTextSize(20);
+        playerToggle.setOnClickListener(v -> {
+            if (player == null) return;
+            if (player.isPlaying()) player.pause();
+            else {
+                player.start();
+                main.post(playerTick);
+            }
+            updatePlayer();
+        });
+        bottom.addView(playerToggle, new LinearLayout.LayoutParams(dp(56), dp(48)));
+        playerSeek = new android.widget.SeekBar(this);
+        playerSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(android.widget.SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && player != null) player.seekTo(progress);
+            }
+
+            @Override
+            public void onStartTrackingTouch(android.widget.SeekBar sb) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(android.widget.SeekBar sb) {
+            }
+        });
+        bottom.addView(playerSeek, new LinearLayout.LayoutParams(0, -2, 1f));
+        playerTime = Ui.text(this, "", 13, 0xCCFFFFFF);
+        bottom.addView(playerTime);
+        playerBar.addView(bottom, Ui.margins(this, -1, -2, 0, 6, 0, 0));
+        playerBar.setVisibility(View.GONE);
+        page.addView(playerBar, Ui.margins(this, -1, -2, 10, 4, 10, 8));
+        return page;
+    }
+
+    private void loadRecordings() {
+        io.execute(() -> {
+            List<Recordings.Item> items = Recordings.list(this);
+            main.post(() -> {
+                recordings = items;
+                long total = 0, size = 0;
+                for (Recordings.Item r : items) {
+                    total += r.durationMs;
+                    size += r.size;
+                }
+                recSummary.setText(items.size() + " recording" + (items.size() == 1 ? "" : "s")
+                        + (total > 0 ? "  ·  " + Ui.duration(total / 1000) : "")
+                        + (size > 0 ? "  ·  " + String.format(Locale.US, "%.1f MB", size / 1048576.0) : ""));
+                filterRecordings();
+            });
+        });
+    }
+
+    private void filterRecordings() {
+        String q = recSearch == null ? "" : recSearch.getText().toString().trim().toLowerCase(Locale.ROOT);
+        List<Object> rows = new ArrayList<>();
+        String lastDay = null;
+        for (Recordings.Item r : recordings) {
+            if (!q.isEmpty() && (r.who == null || !r.who.toLowerCase(Locale.ROOT).contains(q))) continue;
+            String day = dayLabel(r.date);
+            if (!day.equals(lastDay)) {
+                rows.add(day);
+                lastDay = day;
+            }
+            rows.add(r);
+        }
+        recAdapter.set(rows);
+        recEmpty.setText(recordings.isEmpty()
+                ? "No recorded calls yet.\n\nDuring a call, tap ⏺ Record.\nRecordings will appear here."
+                : "No recording matches \"" + q + "\"");
+        recEmpty.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    private static String dayLabel(long ms) {
+        java.util.Calendar t = java.util.Calendar.getInstance();
+        t.setTimeInMillis(ms);
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        if (t.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR)
+                && t.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)) return "Today";
+        now.add(java.util.Calendar.DAY_OF_YEAR, -1);
+        if (t.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR)
+                && t.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)) return "Yesterday";
+        return new java.text.SimpleDateFormat("EEEE, d MMM yyyy", Locale.ENGLISH).format(new java.util.Date(ms));
+    }
+
+    private View dayHeader(String day) {
+        TextView t = Ui.bold(this, day.toUpperCase(Locale.ROOT), 13, Ui.GREY);
+        t.setLetterSpacing(0.06f);
+        t.setPadding(dp(10), dp(14), dp(6), dp(4));
+        return t;
+    }
+
     private View recordingRow(Recordings.Item r) {
-        String sub = Ui.full(r.date) + (r.durationMs > 0 ? "  ·  " + Ui.duration(r.durationMs / 1000) : "");
+        boolean now = playing != null && playing.uri.equals(r.uri);
+        String time = new java.text.SimpleDateFormat("h:mm a", Locale.ENGLISH).format(new java.util.Date(r.date));
+        String sub = time + (r.durationMs > 0 ? "  ·  " + Ui.timer(r.durationMs) : "")
+                + (r.size > 0 ? "  ·  " + String.format(Locale.US, "%.1f MB", r.size / 1048576.0) : "");
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(Ui.round(Ui.WHITE, dp(14)));
+        row.setBackground(Ui.round(now ? 0xFFE6F4EA : Ui.WHITE, dp(16)));
         row.setPadding(dp(12), dp(10), dp(8), dp(10));
-        TextView icon = Ui.bold(this, "🎙", 24, Ui.BLUE);
-        row.addView(icon);
+        row.addView(Ui.avatar(this, r.who, false));
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setPadding(dp(12), 0, dp(6), 0);
-        TextView t = Ui.bold(this, r.name == null ? "Recording" : r.name, 16, Ui.DARK);
-        t.setMaxLines(2);
+        TextView t = Ui.bold(this, r.who, 17, Ui.DARK);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(t);
-        texts.addView(Ui.text(this, sub, 14, Ui.GREY));
+        texts.addView(Ui.text(this, "🎙 " + sub, 14, Ui.GREY));
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
-        Button p = Ui.button(this, "▶", 0xFFE8F0FE, Ui.BLUE);
+        Button p = Ui.button(this, now ? "♫" : "▶", now ? Ui.GREEN : 0xFFE6F4EA, now ? Ui.WHITE : Ui.GREEN);
         p.setTextSize(20);
         p.setFocusable(false);
         p.setOnClickListener(v -> play(r));
-        row.addView(p, new LinearLayout.LayoutParams(dp(56), dp(48)));
+        row.addView(p, new LinearLayout.LayoutParams(dp(52), dp(52)));
         LinearLayout wrap = new LinearLayout(this);
         wrap.setPadding(0, dp(4), 0, dp(4));
         wrap.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -808,6 +976,7 @@ public class MainActivity extends Activity {
     }
 
     private void stopPlayer() {
+        main.removeCallbacks(playerTick);
         if (player != null) {
             try {
                 player.release();
@@ -815,6 +984,9 @@ public class MainActivity extends Activity {
             }
             player = null;
         }
+        playing = null;
+        if (playerBar != null) playerBar.setVisibility(View.GONE);
+        recAdapter.notifyDataSetChanged();
     }
 
     private void play(Recordings.Item r) {
@@ -823,19 +995,30 @@ public class MainActivity extends Activity {
             player = new android.media.MediaPlayer();
             player.setDataSource(this, r.uri);
             player.prepare();
+            player.setOnCompletionListener(mp -> updatePlayer());
             player.start();
         } catch (Exception e) {
             stopPlayer();
             Toast.makeText(this, "Could not play this recording", Toast.LENGTH_LONG).show();
             return;
         }
-        new AlertDialog.Builder(this)
-                .setTitle("▶  Playing")
-                .setMessage(r.name)
-                .setPositiveButton("Stop", null)
-                .setNeutralButton("Share", (d, w) -> share(r))
-                .setOnDismissListener(d -> stopPlayer())
-                .show();
+        playing = r;
+        playerTitle.setText("▶  " + r.who + "  ·  " + dayLabel(r.date));
+        playerSeek.setMax(Math.max(1, player.getDuration()));
+        playerBar.setVisibility(View.VISIBLE);
+        recAdapter.notifyDataSetChanged();
+        main.post(playerTick);
+    }
+
+    private void updatePlayer() {
+        if (player == null) return;
+        try {
+            int pos = player.getCurrentPosition(), dur = player.getDuration();
+            playerSeek.setProgress(pos);
+            playerTime.setText("  " + Ui.timer(pos) + " / " + Ui.timer(dur));
+            playerToggle.setText(player.isPlaying() ? "⏸" : "▶");
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private void share(Recordings.Item r) {
@@ -847,16 +1030,20 @@ public class MainActivity extends Activity {
 
     private void recordingOptions(Recordings.Item r) {
         new AlertDialog.Builder(this)
-                .setTitle(r.name)
-                .setItems(new String[]{"▶  Play", "📤  Share", "🗑  Delete"}, (d, which) -> {
+                .setTitle(r.who + "  ·  " + dayLabel(r.date))
+                .setItems(new String[]{"▶  Play", "📤  Share (WhatsApp…)", "🗑  Delete"}, (d, which) -> {
                     if (which == 0) play(r);
                     else if (which == 1) share(r);
                     else new AlertDialog.Builder(this)
                                 .setTitle("Delete this recording?")
-                                .setPositiveButton("Delete", (d2, w2) -> io.execute(() -> {
-                                    Recordings.delete(this, r.uri);
-                                    main.post(this::loadRecents);
-                                }))
+                                .setMessage("It will be removed from the phone.")
+                                .setPositiveButton("Delete", (d2, w2) -> {
+                                    if (playing != null && playing.uri.equals(r.uri)) stopPlayer();
+                                    io.execute(() -> {
+                                        Recordings.delete(this, r.uri);
+                                        main.post(this::loadRecordings);
+                                    });
+                                })
                                 .setNegativeButton("Cancel", null)
                                 .show();
                 })
@@ -1113,7 +1300,6 @@ public class MainActivity extends Activity {
         snd.addView(Ui.bold(this, "Call sound & recording", 17, Ui.DARK));
         snd.addView(toggle("Full call volume at the start of every call", CallAudio.K_MAX_VOL, true, p));
         snd.addView(toggle("Clear voice: phone's noise reduction on", CallAudio.K_NOISE, true, p));
-        snd.addView(toggle("Extra loud earpiece (hearing-aid boost)", CallAudio.K_LOUD, false, p));
         snd.addView(toggle("Record every call automatically", CallAudio.K_AUTO_REC, false, p));
         snd.addView(toggle("Turn speaker on when recording (records the other person clearly)",
                 CallAudio.K_REC_SPEAKER, false, p));
@@ -1135,7 +1321,7 @@ public class MainActivity extends Activity {
         }
         snd.addView(Ui.text(this, "Android lets apps record the microphone only, not the phone line. "
                 + "His own voice is recorded clearly; the other person is clear on speaker and quieter on the earpiece. "
-                + "Recordings are in Recents → 🎙 Recorded.", 13, Ui.GREY));
+                + "Recordings are in the 🎙 Recordings tab.", 13, Ui.GREY));
         shieldBody.addView(snd, Ui.margins(this, -1, -2, 0, 0, 0, 8));
 
         shieldBody.addView(wide("🔍  Check a message", Ui.BLUE, Ui.WHITE, this::checkMessage));

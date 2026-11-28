@@ -72,7 +72,9 @@ final class Notif {
         channels(c);
         try {
             Call ringing = CallManager.ringing();
-            if (ringing != null) {
+            if (ringing != null && CallActivity.visible) {
+                nm.cancel(ID_INCOMING);          // the call screen is already showing; no pop-up on top of it
+            } else if (ringing != null) {
                 String num = CallManager.number(ringing);
                 String name = num == null ? "Private number" : Contacts.name(c, num);
                 String warn = Shield.warningFor(c, num);

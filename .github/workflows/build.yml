@@ -25,18 +25,25 @@ jobs:
 
       - name: Restore signing key
         env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          # The fixed key lives in signing/release.jks.enc, locked with the KEYSTORE_PASS secret.
+          # Same key every build = updates install over the old app.
+          if [ -n "$KEYSTORE_PASS" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in signing/release.jks.enc \
+              -out "$RUNNER_TEMP/release.jks" -pass env:KEYSTORE_PASS
+            {
+              echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+              echo "KEYSTORE_PASSWORD=$KEYSTORE_PASS"
+              echo "KEY_ALIAS=dialer"
+              echo "KEY_PASSWORD=$KEYSTORE_PASS"
+            } >> "$GITHUB_ENV"
+            echo "Signing with the fixed release key"
+          else
+            echo "::warning::KEYSTORE_PASS secret not set - using a temporary debug key (updates will need uninstall)"
           fi
 
       - name: Build release APK
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -o pipefail
           gradle --no-daemon assembleRelease 2>&1 | tee build.log
@@ -75,5 +82,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.1.${{ github.run_number }}"
+          TAG="v1.2.${{ github.run_number }}"
           gh release create "$TAG" Private-Dialer.apk --title "Private Dialer $TAG" --notes "Install Private-Dialer.apk" --latest

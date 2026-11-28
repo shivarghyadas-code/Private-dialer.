@@ -56,8 +56,10 @@ final class CallManager {
             String n = number(call);
             if (n != null && !Contacts.isKnown(app, n)) unknownIncoming.put(call, System.currentTimeMillis());
         }
-        Notif.updateCalls(app);
         openScreen(app);
+        // Post the notification a moment later: if the call screen opened, it is skipped (no pop-up over it).
+        final Context c2 = app;
+        MAIN.postDelayed(() -> Notif.updateCalls(c2), 900);
         changed();
     }
 
